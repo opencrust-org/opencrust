@@ -119,7 +119,7 @@ Pre-compiled binaries for Linux (x86_64, aarch64), macOS (Intel, Apple Silicon),
 | **Session orchestration** | Yes |
 | **MCP support** | Stdio + HTTP |
 | **Channels** | 9 |
-| **LLM providers** | 15 |
+| **LLM providers** | 15 by default, plus optional Amazon Bedrock |
 | **Pre-compiled binaries** | Yes |
 | **Config hot-reload** | Yes |
 | **Plugin system** | WASM (sandboxed) |
@@ -151,6 +151,7 @@ OpenCrust is built for the security requirements of always-on AI agents that acc
 **Native providers:**
 
 - **Anthropic Claude** - streaming (SSE), tool use
+- **[Amazon Bedrock](docs/src/bedrock.md)** - Claude with AWS credentials, streaming and tools (build with `--features bedrock`)
 - **OpenAI** - GPT-4o, Azure, any OpenAI-compatible endpoint via `base_url`
 - **Ollama** - local models with streaming
 
@@ -462,7 +463,7 @@ crates/
 | LINE (webhooks, reply/push fallback) | Working |
 | WeChat (Official Account webhooks, media dispatch) | Working |
 | MQTT (broker client, Mode A/B auto-detect, reconnect, QoS 0/1/2) | Working |
-| LLM providers (15: Anthropic, OpenAI, Ollama + 12 OpenAI-compatible) | Working |
+| LLM providers (15 by default, plus optional Amazon Bedrock) | Working |
 | Agent tools (bash, file_read, file_write, web_fetch, web_search, doc_search, schedule_heartbeat, cancel_heartbeat, list_heartbeats, mcp_resources) | Working |
 | MCP client (stdio, HTTP, tool bridging, resources, instructions) | Working |
 | A2A protocol (Agent-to-Agent) | Working |

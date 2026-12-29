@@ -1,0 +1,335 @@
+use aws_sdk_bedrockruntime::{config::Credentials, types as aws};
+use futures::StreamExt;
+use serde_json::{Value, json};
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+use super::*;
+use crate::{ContentBlock, ToolDefinition};
+use aws::ConverseStreamOutput as Event;
+
+const MODEL: &str = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
+
+fn test_provider(server: &MockServer) -> BedrockProvider {
+    let config = Config::builder()
+        .behavior_version_latest()
+        .region(Region::new("us-east-1"))
+        .credentials_provider(Credentials::new(
+            "example-id",
+            "example-secret",
+            Some("example-session".into()),
+            None,
+            "fixture",
+        ))
+        .endpoint_url(server.uri())
+        .build();
+    BedrockProvider {
+        name: "main".into(),
+        model: MODEL.into(),
+        client: Client::from_conf(config),
+    }
+}
+
+fn request() -> LlmRequest {
+    LlmRequest {
+        model: String::new(),
+        messages: vec![ChatMessage {
+            role: ChatRole::User,
+            content: MessagePart::Text("Lookup city".into()),
+        }],
+        system: Some("Use tools".into()),
+        temperature: Some(0.0),
+        max_tokens: Some(123),
+        tools: vec![ToolDefinition {
+            name: "lookup".into(),
+            description: "Look up a city".into(),
+            input_schema: json!({"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn rejects_invalid_configuration_instead_of_using_ambient_credentials() {
+    let config = LlmProviderConfig {
+        provider: "bedrock".into(),
+        model: Some(MODEL.into()),
+        api_key: None,
+        base_url: None,
+        extra: [("region".into(), json!("us-east-1"))].into(),
+    };
+    for invalid in [
+        LlmProviderConfig {
+            model: None,
+            ..config.clone()
+        },
+        LlmProviderConfig {
+            api_key: Some("ignored".into()),
+            ..config.clone()
+        },
+        LlmProviderConfig {
+            base_url: Some("https://example.invalid".into()),
+            ..config.clone()
+        },
+        LlmProviderConfig {
+            extra: Default::default(),
+            ..config.clone()
+        },
+        LlmProviderConfig {
+            extra: [("region".into(), json!("us-east-1.example.org"))].into(),
+            ..config
+        },
+    ] {
+        assert!(matches!(
+            BedrockProvider::new("main", &invalid).await,
+            Err(Error::Config(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn signs_converse_and_preserves_tool_history() {
+    let server = MockServer::start().await;
+    let call = json!({"toolUseId":"call_1","name":"lookup","input":{"city":"Lima"}});
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "output":{"message":{"role":"assistant","content":[{"toolUse":call}]}},
+            "stopReason":"tool_use", "usage":{"inputTokens":6,"outputTokens":5,"totalTokens":11}
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "output":{"message":{"role":"assistant","content":[{"text":"Peru"}]}},
+            "stopReason":"end_turn"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let provider = test_provider(&server);
+    let mut request = request();
+    let first = provider.complete(&request).await.unwrap();
+    assert_eq!(first.model, MODEL);
+    assert_eq!(first.stop_reason.as_deref(), Some("tool_use"));
+    assert_eq!(first.usage.unwrap().output_tokens, 5);
+    request.messages.push(ChatMessage {
+        role: ChatRole::Assistant,
+        content: MessagePart::Parts(first.content),
+    });
+    request.messages.push(ChatMessage {
+        role: ChatRole::User,
+        content: MessagePart::Parts(vec![ContentBlock::ToolResult {
+            tool_use_id: "call_1".into(),
+            content: "Peru".into(),
+        }]),
+    });
+    let final_response = provider.complete(&request).await.unwrap();
+    assert!(matches!(&final_response.content[0], ContentBlock::Text { text } if text == "Peru"));
+    let requests = server.received_requests().await.unwrap();
+    let req = &requests[1];
+    assert_eq!(
+        req.url.path(),
+        "/model/us.anthropic.claude-haiku-4-5-20251001-v1%3A0/converse"
+    );
+    assert!(
+        req.headers["authorization"]
+            .to_str()
+            .unwrap()
+            .contains("/us-east-1/bedrock/aws4_request")
+    );
+    assert_eq!(req.headers["x-amz-security-token"], "example-session");
+    let body = req.body_json::<Value>().unwrap();
+    assert_eq!(body["system"][0]["text"], "Use tools");
+    assert_eq!(body["inferenceConfig"]["temperature"], 0.0);
+    assert_eq!(body["inferenceConfig"]["maxTokens"], 123);
+    assert_eq!(
+        body["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"],
+        request.tools[0].input_schema
+    );
+    assert_eq!(body["messages"][1]["content"][0]["toolUse"], call);
+    assert_eq!(
+        body["messages"][2]["content"][0]["toolResult"]["toolUseId"],
+        "call_1"
+    );
+}
+
+#[tokio::test]
+async fn streaming_denial_is_an_error_event_without_a_second_inference() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("x-amzn-errortype", "AccessDeniedException")
+                .set_body_json(json!({"message":"private details"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = test_provider(&server);
+    let mut req = request();
+    req.model = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/test".into();
+    let mut stream = provider.stream_complete(&req).await.unwrap();
+    let message = stream.next().await.unwrap().unwrap_err().to_string();
+    assert!(message.contains("access denied"));
+    assert!(!message.contains("private details"));
+    assert!(stream.next().await.is_none());
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests[0]
+            .url
+            .path()
+            .ends_with("application-inference-profile%2Ftest/converse-stream")
+    );
+}
+
+#[test]
+fn preserves_inline_images_and_rejects_unsupported_content() {
+    let mut req = request();
+    req.messages[0].content = MessagePart::Parts(vec![ContentBlock::Image {
+        url: "data:image/png;base64,AQID".into(),
+    }]);
+    let message = Request::try_from(&req).unwrap().messages.pop().unwrap();
+    let image = message.content[0].as_image().unwrap();
+    assert_eq!(image.format, aws::ImageFormat::Png);
+    assert_eq!(
+        image.source.as_ref().unwrap().as_bytes().unwrap().as_ref(),
+        &[1, 2, 3]
+    );
+    req.messages[0].content = MessagePart::Parts(vec![ContentBlock::Image {
+        url: "https://example.invalid/image.png".into(),
+    }]);
+    assert!(Request::try_from(&req).is_err());
+}
+
+fn start() -> response::Events {
+    start_with(request().tools)
+}
+
+fn start_with(tools: Vec<ToolDefinition>) -> response::Events {
+    let mut state = response::Events::new(tools);
+    state
+        .push(Event::MessageStart(
+            aws::MessageStartEvent::builder()
+                .role(aws::ConversationRole::Assistant)
+                .build()
+                .unwrap(),
+        ))
+        .unwrap();
+    state
+}
+
+fn call(state: &mut response::Events, index: i32, id: &str, fragments: &[&str]) -> Result<()> {
+    let tool = aws::ToolUseBlockStart::builder()
+        .name("lookup")
+        .tool_use_id(id)
+        .build()
+        .unwrap();
+    state.push(Event::ContentBlockStart(
+        aws::ContentBlockStartEvent::builder()
+            .content_block_index(index)
+            .start(aws::ContentBlockStart::ToolUse(tool))
+            .build()
+            .unwrap(),
+    ))?;
+    for fragment in fragments {
+        let delta = aws::ToolUseBlockDelta::builder()
+            .input(*fragment)
+            .build()
+            .unwrap();
+        state.push(Event::ContentBlockDelta(
+            aws::ContentBlockDeltaEvent::builder()
+                .content_block_index(index)
+                .delta(aws::ContentBlockDelta::ToolUse(delta))
+                .build()
+                .unwrap(),
+        ))?;
+    }
+    state.push(Event::ContentBlockStop(
+        aws::ContentBlockStopEvent::builder()
+            .content_block_index(index)
+            .build()
+            .unwrap(),
+    ))
+}
+
+fn stop(reason: aws::StopReason) -> Event {
+    Event::MessageStop(
+        aws::MessageStopEvent::builder()
+            .stop_reason(reason)
+            .build()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn holds_tool_events_until_stop_and_trailing_usage() {
+    let mut state = start();
+    call(&mut state, 0, "a", &[r#"{"city":"#, r#""Lima"}"#]).unwrap();
+    state.push(stop(aws::StopReason::ToolUse)).unwrap();
+    assert!(state.pending.is_empty());
+    let usage = aws::TokenUsage::builder()
+        .input_tokens(4)
+        .output_tokens(2)
+        .total_tokens(6)
+        .build()
+        .unwrap();
+    state
+        .push(Event::Metadata(
+            aws::ConverseStreamMetadataEvent::builder()
+                .usage(usage)
+                .build(),
+        ))
+        .unwrap();
+    state.finish().unwrap();
+    assert!(
+        matches!(state.pending.pop_front(), Some(StreamEvent::ToolUseStart { index:0,id,.. }) if id == "a")
+    );
+    assert!(
+        matches!(state.pending.pop_front(), Some(StreamEvent::InputJsonDelta(data)) if data == r#"{"city":"Lima"}"#)
+    );
+    assert!(matches!(
+        state.pending.pop_front(),
+        Some(StreamEvent::ContentBlockStop { index: 0 })
+    ));
+    assert!(
+        matches!(state.pending.pop_front(), Some(StreamEvent::MessageDelta { stop_reason:Some(reason),usage:Some(counts) }) if reason=="tool_use" && counts.input_tokens==4 && counts.output_tokens==2)
+    );
+    assert!(matches!(
+        state.pending.pop_front(),
+        Some(StreamEvent::MessageStop)
+    ));
+}
+
+#[test]
+fn parameterless_tool_accepts_an_empty_delta_but_never_malformed_json() {
+    let mut tools = request().tools;
+    tools[0].input_schema = json!({"type":"object","properties":{}});
+    let mut state = start_with(tools.clone());
+    call(&mut state, 0, "empty", &[""]).unwrap();
+    state.push(stop(aws::StopReason::ToolUse)).unwrap();
+    state.finish().unwrap();
+    assert!(matches!(&state.pending[1], StreamEvent::InputJsonDelta(data) if data == "{}"));
+    assert!(call(&mut start_with(tools), 0, "bad", &["{"]).is_err());
+}
+
+#[test]
+fn rejects_partial_or_malformed_batches_before_releasing_any_call() {
+    for (id, input) in [
+        ("b", ""),
+        ("b", "{"),
+        ("b", "{}"),
+        ("b", "[]"),
+        ("a", r#"{"city":"Lima"}"#),
+    ] {
+        let mut state = start();
+        call(&mut state, 0, "a", &[r#"{"city":"Lima"}"#]).unwrap();
+        assert!(call(&mut state, 1, id, &[input]).is_err());
+        assert!(state.pending.is_empty());
+    }
+    let mut state = start();
+    call(&mut state, 0, "a", &[r#"{"city":"Lima"}"#]).unwrap();
+    assert!(state.finish().is_err());
+    assert!(state.push(stop(aws::StopReason::MaxTokens)).is_err());
+    assert!(state.pending.is_empty());
+}

@@ -347,6 +347,7 @@ struct ProviderResult {
     api_key: String,
     model: Option<String>,
     base_url: Option<String>,
+    extra: HashMap<String, serde_json::Value>,
     from_env: bool,
     verified: bool,
 }
@@ -374,7 +375,9 @@ async fn section_provider(
         .is_some();
 
     if let Some(ref prov) = existing_provider {
-        let key_status = if existing_has_key {
+        let key_status = if prov == "bedrock" {
+            "AWS credential chain"
+        } else if existing_has_key {
             "API key configured"
         } else {
             "using env var"
@@ -445,6 +448,7 @@ async fn section_provider(
                         api_key: key.to_string(),
                         model: None,
                         base_url: base_url.map(|s| s.to_string()),
+                        extra: HashMap::new(),
                         from_env: true,
                         verified: true,
                     }));
@@ -466,10 +470,14 @@ async fn section_provider(
     // Manual provider selection - driven by the provider registry
     use opencrust_config::providers::KNOWN_PROVIDERS;
 
-    let display_names: Vec<&str> = KNOWN_PROVIDERS.iter().map(|p| p.display_name).collect();
+    let providers: Vec<_> = KNOWN_PROVIDERS
+        .iter()
+        .filter(|p| cfg!(feature = "bedrock") || p.id != "bedrock")
+        .collect();
+    let display_names: Vec<&str> = providers.iter().map(|p| p.display_name).collect();
     let default_idx = existing_provider
         .as_deref()
-        .and_then(|ep| KNOWN_PROVIDERS.iter().position(|p| p.id == ep))
+        .and_then(|ep| providers.iter().position(|p| p.id == ep))
         .unwrap_or(0);
     let selection = Select::new()
         .with_prompt("Select your LLM provider")
@@ -477,7 +485,42 @@ async fn section_provider(
         .default(default_idx)
         .interact()
         .context("provider selection cancelled")?;
-    let known = &KNOWN_PROVIDERS[selection];
+    let known = providers[selection];
+    #[cfg(feature = "bedrock")]
+    if known.id == "bedrock" {
+        println!(
+            "  The gateway uses its AWS identity for billable Bedrock requests, including doctor."
+        );
+        let region: String = Input::new()
+            .with_prompt("AWS region (for example us-east-1)")
+            .validate_with(|value: &String| {
+                if opencrust_agents::bedrock::valid_region(value.trim()) {
+                    Ok(())
+                } else {
+                    Err("Enter an AWS region such as us-east-1")
+                }
+            })
+            .interact_text()?;
+        let model: String = Input::new()
+            .with_prompt("Claude model ID or inference profile ID")
+            .validate_with(|value: &String| {
+                if value.trim().is_empty() {
+                    Err("A model ID is required")
+                } else {
+                    Ok(())
+                }
+            })
+            .interact_text()?;
+        return Ok(Some(ProviderResult {
+            provider: known.id.into(),
+            api_key: String::new(),
+            base_url: None,
+            model: Some(model.trim().into()),
+            extra: HashMap::from([("region".into(), region.trim().into())]),
+            from_env: true,
+            verified: false,
+        }));
+    }
     let env_hint = known.env_var;
 
     // Existing config values
@@ -583,6 +626,7 @@ async fn section_provider(
             api_key: String::new(),
             model,
             base_url,
+            extra: HashMap::new(),
             from_env: true,
             verified: false,
         }));
@@ -619,6 +663,7 @@ async fn section_provider(
                 api_key: old_key,
                 model: None,
                 base_url: base_url.clone(),
+                extra: HashMap::new(),
                 from_env: false,
                 verified: false,
             }));
@@ -632,6 +677,7 @@ async fn section_provider(
                 api_key: String::new(),
                 model: None,
                 base_url,
+                extra: HashMap::new(),
                 from_env: true,
                 verified: false,
             }));
@@ -647,6 +693,7 @@ async fn section_provider(
                     api_key,
                     model: None,
                     base_url: base_url.clone(),
+                    extra: HashMap::new(),
                     from_env: false,
                     verified: true,
                 }));
@@ -664,6 +711,7 @@ async fn section_provider(
                         api_key,
                         model: None,
                         base_url: base_url.clone(),
+                        extra: HashMap::new(),
                         from_env: false,
                         verified: false,
                     }));
@@ -682,6 +730,7 @@ async fn section_provider(
                         api_key,
                         model: None,
                         base_url: base_url.clone(),
+                        extra: HashMap::new(),
                         from_env: false,
                         verified: false,
                     }));
@@ -1712,7 +1761,7 @@ pub async fn run_wizard(config_dir: &Path) -> Result<()> {
             model: pr.model.clone(),
             api_key: None,
             base_url: pr.base_url.clone(),
-            extra: Default::default(),
+            extra: pr.extra.clone(),
         };
 
         if !pr.api_key.is_empty() && !pr.from_env {

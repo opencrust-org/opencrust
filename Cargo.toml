@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.9"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/opencrust-org/opencrust"
@@ -33,6 +33,11 @@ tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 hyper = "1"
+
+# Used only by the optional Bedrock provider.
+aws-config = "1.15"
+aws-sdk-bedrockruntime = "1.161"
+aws-smithy-types = "1.10"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

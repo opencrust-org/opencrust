@@ -132,7 +132,7 @@ async fn check_llm_providers(config: &AppConfig) -> Vec<(String, Check)> {
                     let check = if ok {
                         Check::Pass("reachable".into())
                     } else {
-                        Check::Fail("health check failed — check API key and connectivity".into())
+                        Check::Fail("health check failed — check credentials, model access and connectivity".into())
                     };
                     (format!("LLM provider [{id}]"), check)
                 })

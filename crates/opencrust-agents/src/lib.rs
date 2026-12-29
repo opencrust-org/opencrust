@@ -3,6 +3,8 @@ pub mod mcp;
 
 pub mod a2a;
 pub mod anthropic;
+#[cfg(feature = "bedrock")]
+pub mod bedrock;
 pub mod embeddings;
 pub mod ollama;
 pub mod openai;
@@ -12,6 +14,8 @@ pub mod skill_suggester;
 pub mod tools;
 
 pub use anthropic::AnthropicProvider;
+#[cfg(feature = "bedrock")]
+pub use bedrock::BedrockProvider;
 pub use embeddings::{CohereEmbeddingProvider, EmbeddingProvider, OllamaEmbeddingProvider};
 pub use ollama::OllamaProvider;
 pub use openai::OpenAiProvider;

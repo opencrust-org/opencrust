@@ -20,7 +20,7 @@ A single 17 MB binary that runs your AI agents across Telegram, Discord, Slack, 
 | **Session orchestration** | Planned (#108) | Yes | No |
 | **MCP support** | Stdio | Stdio + HTTP | Stdio |
 | **Channels** | 6 | 6+ | 4 |
-| **LLM providers** | 15 | 10+ | 22+ |
+| **LLM providers** | 15 + optional Bedrock | 10+ | 22+ |
 | **Pre-compiled binaries** | Yes | N/A (Node.js) | Build from source |
 | **Config hot-reload** | Yes | No | No |
 | **WASM plugin system** | Yes (sandboxed) | No | No |
@@ -29,7 +29,7 @@ A single 17 MB binary that runs your AI agents across Telegram, Discord, Slack, 
 
 ## Features
 
-- **LLM Providers**: 15 providers - Anthropic Claude, OpenAI, Ollama, and 12 OpenAI-compatible (Sansa, DeepSeek, Mistral, Gemini, Falcon, Jais, Qwen, Yi, Cohere, MiniMax, Moonshot).
+- The default build supports 15 [LLM providers](providers.md). Enable [Amazon Bedrock](bedrock.md) to use Claude with AWS credentials.
 - **Channels**: Telegram, Discord, Slack, WhatsApp, LINE, iMessage.
 - **MCP**: Connect any MCP-compatible server for external tools.
 - **Personality (DNA)**: Conversational bootstrap on first message - the agent asks your preferences and writes `~/.opencrust/dna.md`. Hot-reloads on edit.
