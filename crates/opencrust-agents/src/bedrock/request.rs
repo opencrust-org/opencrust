@@ -55,6 +55,11 @@ impl TryFrom<&LlmRequest> for Request {
                 MessagePart::Text(text) => vec![aws::ContentBlock::Text(text.clone())],
                 MessagePart::Parts(parts) => parts
                     .iter()
+                    // Claude rejects empty text next to a valid tool call.
+                    .filter(|part| !matches!(
+                        (&message.role, part),
+                        (ChatRole::Assistant, ContentBlock::Text { text }) if text.trim().is_empty()
+                    ))
                     .map(|part| block(part, &message.role))
                     .collect::<Result<Vec<_>>>()?,
             };

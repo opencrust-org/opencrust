@@ -220,6 +220,11 @@ fn start_with(tools: Vec<ToolDefinition>) -> response::Events {
 }
 
 fn call(state: &mut response::Events, index: i32, id: &str, fragments: &[&str]) -> Result<()> {
+    open_call(state, index, id, fragments)?;
+    close_call(state, index)
+}
+
+fn open_call(state: &mut response::Events, index: i32, id: &str, fragments: &[&str]) -> Result<()> {
     let tool = aws::ToolUseBlockStart::builder()
         .name("lookup")
         .tool_use_id(id)
@@ -245,6 +250,10 @@ fn call(state: &mut response::Events, index: i32, id: &str, fragments: &[&str]) 
                 .unwrap(),
         ))?;
     }
+    Ok(())
+}
+
+fn close_call(state: &mut response::Events, index: i32) -> Result<()> {
     state.push(Event::ContentBlockStop(
         aws::ContentBlockStopEvent::builder()
             .content_block_index(index)
@@ -262,25 +271,27 @@ fn stop(reason: aws::StopReason) -> Event {
     )
 }
 
-#[test]
-fn holds_tool_events_until_stop_and_trailing_usage() {
-    let mut state = start();
-    call(&mut state, 0, "a", &[r#"{"city":"#, r#""Lima"}"#]).unwrap();
-    state.push(stop(aws::StopReason::ToolUse)).unwrap();
-    assert!(state.pending.is_empty());
+fn metadata() -> Event {
     let usage = aws::TokenUsage::builder()
         .input_tokens(4)
         .output_tokens(2)
         .total_tokens(6)
         .build()
         .unwrap();
-    state
-        .push(Event::Metadata(
-            aws::ConverseStreamMetadataEvent::builder()
-                .usage(usage)
-                .build(),
-        ))
-        .unwrap();
+    Event::Metadata(
+        aws::ConverseStreamMetadataEvent::builder()
+            .usage(usage)
+            .build(),
+    )
+}
+
+#[test]
+fn holds_tool_events_until_stop_and_trailing_usage() {
+    let mut state = start();
+    call(&mut state, 0, "a", &[r#"{"city":"#, r#""Lima"}"#]).unwrap();
+    state.push(stop(aws::StopReason::ToolUse)).unwrap();
+    assert!(state.pending.is_empty());
+    state.push(metadata()).unwrap();
     state.finish().unwrap();
     assert!(
         matches!(state.pending.pop_front(), Some(StreamEvent::ToolUseStart { index:0,id,.. }) if id == "a")
@@ -308,6 +319,7 @@ fn parameterless_tool_accepts_an_empty_delta_but_never_malformed_json() {
     let mut state = start_with(tools.clone());
     call(&mut state, 0, "empty", &[""]).unwrap();
     state.push(stop(aws::StopReason::ToolUse)).unwrap();
+    state.push(metadata()).unwrap();
     state.finish().unwrap();
     assert!(matches!(&state.pending[1], StreamEvent::InputJsonDelta(data) if data == "{}"));
     assert!(call(&mut start_with(tools), 0, "bad", &["{"]).is_err());
@@ -320,6 +332,7 @@ fn rejects_partial_or_malformed_batches_before_releasing_any_call() {
         ("b", "{"),
         ("b", "{}"),
         ("b", "[]"),
+        ("b", r#"{"city":42}"#),
         ("a", r#"{"city":"Lima"}"#),
     ] {
         let mut state = start();
@@ -332,4 +345,87 @@ fn rejects_partial_or_malformed_batches_before_releasing_any_call() {
     assert!(state.finish().is_err());
     assert!(state.push(stop(aws::StopReason::MaxTokens)).is_err());
     assert!(state.pending.is_empty());
+}
+
+#[test]
+fn rejects_eof_after_message_stop_before_releasing_tools() {
+    let mut state = start();
+    call(&mut state, 0, "a", &[r#"{"city":"Lima"}"#]).unwrap();
+    state.push(stop(aws::StopReason::ToolUse)).unwrap();
+    assert!(state.finish().is_err());
+    assert!(state.pending.is_empty());
+}
+
+#[test]
+fn interleaved_tools_are_emitted_once_in_index_order() {
+    let mut state = start();
+    open_call(&mut state, 0, "first", &[r#"{"city":"Lima"}"#]).unwrap();
+    open_call(&mut state, 1, "second", &[r#"{"city":"Oslo"}"#]).unwrap();
+    close_call(&mut state, 1).unwrap();
+    close_call(&mut state, 0).unwrap();
+    state.push(stop(aws::StopReason::ToolUse)).unwrap();
+    state.push(metadata()).unwrap();
+    state.finish().unwrap();
+    let calls: Vec<_> = state
+        .pending
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::ToolUseStart { id, index, .. } => Some((*index, id.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, [(0, "first"), (1, "second")]);
+    assert!(
+        matches!(&state.pending[1], StreamEvent::InputJsonDelta(value) if value.contains("Lima"))
+    );
+    assert!(
+        matches!(&state.pending[4], StreamEvent::InputJsonDelta(value) if value.contains("Oslo"))
+    );
+}
+
+#[test]
+fn closed_tool_indices_cannot_be_reused() {
+    let mut state = start();
+    call(&mut state, 0, "a", &[r#"{"city":"Lima"}"#]).unwrap();
+    assert!(open_call(&mut state, 0, "b", &[]).is_err());
+    assert!(state.pending.is_empty());
+}
+
+#[test]
+fn omits_blank_text_next_to_assistant_tool_calls() {
+    let mut request = request();
+    request.messages.push(ChatMessage {
+        role: ChatRole::Assistant,
+        content: MessagePart::Parts(vec![
+            ContentBlock::Text {
+                text: String::new(),
+            },
+            ContentBlock::ToolUse {
+                id: "call".into(),
+                name: "lookup".into(),
+                input: json!({"city":"Lima"}),
+            },
+        ]),
+    });
+    let messages = Request::try_from(&request).unwrap().messages;
+    assert!(
+        matches!(messages[1].content.as_slice(), [aws::ContentBlock::ToolUse(call)] if call.tool_use_id == "call")
+    );
+}
+
+#[tokio::test]
+async fn invalid_argument_type_rejects_the_entire_nonstreaming_batch() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "output":{"message":{"role":"assistant","content":[
+                {"toolUse":{"toolUseId":"a","name":"lookup","input":{"city":"Lima"}}},
+                {"toolUse":{"toolUseId":"b","name":"lookup","input":{"city":42}}}
+            ]}},
+            "stopReason":"tool_use"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(test_provider(&server).complete(&request()).await.is_err());
 }

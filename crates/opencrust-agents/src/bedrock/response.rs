@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use aws_sdk_bedrockruntime::{operation::converse::ConverseOutput, types as aws};
 use aws_smithy_types::{Document, Number};
@@ -50,12 +50,10 @@ fn validate_call(
     if id.trim().is_empty() || !ids.insert(id.to_owned()) || !input.is_object() {
         return Err(invalid("invalid or duplicate tool call"));
     }
-    if let Some(required) = tool.input_schema["required"].as_array()
-        && required
-            .iter()
-            .any(|key| key.as_str().is_none_or(|k| input.get(k).is_none()))
-    {
-        return Err(invalid("tool call is missing required arguments"));
+    let validator = jsonschema::validator_for(&tool.input_schema)
+        .map_err(|_| invalid("invalid tool schema"))?;
+    if !validator.is_valid(input) {
+        return Err(invalid("tool arguments do not match the input schema"));
     }
     Ok(())
 }
@@ -126,10 +124,10 @@ enum Block {
 pub(super) struct Events {
     tools: Vec<ToolDefinition>,
     started: bool,
-    index: i32,
-    current: Option<Block>,
+    // A closed slot stays occupied so its index cannot be reused.
+    blocks: Vec<Option<Block>>,
     ids: HashSet<String>,
-    calls: VecDeque<StreamEvent>,
+    calls: BTreeMap<usize, [StreamEvent; 3]>,
     stop: Option<String>,
     usage: Option<Usage>,
     pub pending: VecDeque<StreamEvent>,
@@ -158,28 +156,37 @@ impl Events {
             if let Event::Metadata(meta) = event
                 && self.usage.is_none()
             {
-                self.usage = meta.usage.map(usage).transpose()?;
+                self.usage = Some(usage(
+                    meta.usage.ok_or_else(|| invalid("missing stream usage"))?,
+                )?);
                 return Ok(());
             }
             return Err(invalid("unexpected event after message stop"));
         }
         match event {
             Event::ContentBlockStart(start)
-                if start.content_block_index == self.index && self.current.is_none() =>
+                if start.content_block_index as usize == self.blocks.len() =>
             {
                 let Some(aws::ContentBlockStart::ToolUse(tool)) = start.start else {
                     return Err(invalid("unsupported block start"));
                 };
-                self.current = Some(Block::Tool {
+                self.blocks.push(Some(Block::Tool {
                     id: tool.tool_use_id,
                     name: tool.name,
                     input: String::new(),
-                });
+                }));
             }
-            Event::ContentBlockDelta(delta) if delta.content_block_index == self.index => {
-                match (&mut self.current, delta.delta) {
-                    (None | Some(Block::Text), Some(aws::ContentBlockDelta::Text(text))) => {
-                        self.current = Some(Block::Text);
+            Event::ContentBlockDelta(delta) => {
+                let index = delta.content_block_index as usize;
+                // Text has no start event. Its first delta opens the block.
+                if index == self.blocks.len()
+                    && matches!(delta.delta, Some(aws::ContentBlockDelta::Text(_)))
+                {
+                    self.blocks.push(Some(Block::Text));
+                }
+                let current = self.blocks.get_mut(index).and_then(Option::as_mut);
+                match (current, delta.delta) {
+                    (Some(Block::Text), Some(aws::ContentBlockDelta::Text(text))) => {
                         self.pending.push_back(StreamEvent::TextDelta(text));
                     }
                     (
@@ -191,33 +198,35 @@ impl Events {
                     _ => return Err(invalid("unexpected content delta")),
                 }
             }
-            Event::ContentBlockStop(end) if end.content_block_index == self.index => {
-                let index = self.index as usize;
-                match self.current.take() {
+            Event::ContentBlockStop(end) => {
+                let index = end.content_block_index as usize;
+                match self.blocks.get_mut(index).and_then(Option::take) {
                     Some(Block::Text) => self
                         .pending
                         .push_back(StreamEvent::ContentBlockStop { index }),
                     Some(Block::Tool { id, name, input }) => {
                         // Claude can close a parameterless tool after a zero-byte
-                        // delta. The normal required-argument check still applies.
+                        // delta. Validate the empty object against the schema too.
                         let input = if input.is_empty() { "{}".into() } else { input };
                         let args = serde_json::from_str(&input)
                             .map_err(|_| invalid("invalid tool JSON"))?;
                         validate_call(&self.tools, &mut self.ids, &id, &name, &args)?;
-                        self.calls.extend([
-                            StreamEvent::ToolUseStart { index, id, name },
-                            StreamEvent::InputJsonDelta(input),
-                            StreamEvent::ContentBlockStop { index },
-                        ]);
+                        self.calls.insert(
+                            index,
+                            [
+                                StreamEvent::ToolUseStart { index, id, name },
+                                StreamEvent::InputJsonDelta(input),
+                                StreamEvent::ContentBlockStop { index },
+                            ],
+                        );
                     }
                     None => return Err(invalid("unexpected block stop")),
                 }
-                self.index += 1;
             }
-            Event::MessageStop(stop) if self.current.is_none() => {
+            Event::MessageStop(stop) if self.blocks.iter().all(Option::is_none) => {
                 let reason = stop.stop_reason.as_str();
                 validate_stop(reason, !self.calls.is_empty())?;
-                if self.index == 0 && reason != "max_tokens" {
+                if self.blocks.is_empty() && reason != "max_tokens" {
                     return Err(invalid("empty streamed response"));
                 }
                 self.stop = Some(reason.into());
@@ -228,10 +237,13 @@ impl Events {
     }
 
     pub fn finish(&mut self) -> Result<()> {
-        if self.stop.is_none() {
-            return Err(invalid("stream ended before message stop"));
+        if self.stop.is_none() || self.usage.is_none() {
+            return Err(invalid(
+                "stream ended before message stop and usage metadata",
+            ));
         }
-        self.pending.append(&mut self.calls);
+        self.pending
+            .extend(std::mem::take(&mut self.calls).into_values().flatten());
         self.pending.push_back(StreamEvent::MessageDelta {
             stop_reason: self.stop.take(),
             usage: self.usage.take(),

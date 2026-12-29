@@ -61,6 +61,8 @@ Calls send the conversation, system prompt, tool definitions, tool results
 and any inline images to AWS and incur inference charges.
 
 The provider supports text, inline PNG, JPEG, GIF and WebP data URLs and
-client-side tool calls on compatible Claude models. OpenCrust controls tool
-execution. Remote image URLs, extended thinking, embeddings and automatic
+client-side tool calls on compatible Claude models. OpenCrust checks each
+call against its input schema locally before handing the batch to the agent.
+Streamed calls are released in block order after the stop and usage events.
+Remote image URLs, extended thinking, embeddings and automatic
 model discovery are outside this provider's scope.
