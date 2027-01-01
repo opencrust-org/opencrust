@@ -17,7 +17,7 @@ opencrust start
 
 ## Build from Source
 
-You can also build from source if you have Rust installed (1.96+).
+You can also build from source if you have Rust installed (1.98+).
 
 ```bash
 cargo build --release

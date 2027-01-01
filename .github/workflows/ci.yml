@@ -106,7 +106,11 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@53347c76328a6138d7aebe1b2a52e34b2670d5a0 # cargo-llvm-cov
+        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
+        with:
+          # Pin the tool, not just the action: 0.8.x can't find object files
+          # under Cargo 1.100+'s v2 build-dir layout.
+          tool: cargo-llvm-cov@0.9.4
       - name: Generate coverage
         run: cargo llvm-cov --workspace --lcov --output-path lcov.info
       - name: Upload coverage

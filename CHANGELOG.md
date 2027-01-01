@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- Updated dependencies for 32 RustSec advisories published since November: wasmtime 49 -> 52.0.1 (plugins build only), rusqlite 0.32 -> 0.44 with the bundled SQLite fix (libsqlite3-sys 0.41, via r2d2_sqlite 0.39), serde_json 1.0.158, url 2.5.9 and quinn-udp 0.5.16.
+- **Breaking (building from source):** the minimum supported Rust version is now 1.98, required by wasmtime 52.
+
 ### Changed
 - **Breaking:** A2A task endpoints (`POST /a2a/tasks`, `GET /a2a/tasks/{id}`, `POST /a2a/tasks/{id}/cancel`) now require the gateway API key when one is configured, as the WebSocket endpoint already did. A2A callers must send `Authorization: Bearer <key>`. Gateways without a key are unaffected, and the agent card (`/.well-known/agent.json`) stays public.
 - **Breaking:** Google integration endpoints (`/api/integrations/google/*`) now require authentication and return 403 if no gateway API key is configured. Set `OPENCRUST_GATEWAY_API_KEY` env var or `gateway.api_key` in config.yml to enable them.
