@@ -697,7 +697,7 @@ impl DocumentStore {
         let conditions: String = terms
             .iter()
             .enumerate()
-            .map(|(i, _)| format!("LOWER(c.text) LIKE ?{}", i + 1))
+            .map(|(i, _)| format!("LOWER(c.text) LIKE ?{} ESCAPE '\\'", i + 1))
             .collect::<Vec<_>>()
             .join(" OR ");
 
@@ -718,7 +718,12 @@ impl DocumentStore {
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = terms
             .iter()
             .map(|t| {
-                let p = format!("%{}%", t.replace('%', "\\%").replace('_', "\\_"));
+                let p = format!(
+                    "%{}%",
+                    t.replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
+                );
                 Box::new(p) as Box<dyn rusqlite::ToSql>
             })
             .collect();
@@ -1471,6 +1476,106 @@ mod tests {
             .get_chunks_by_document_id("no-such-id")
             .expect("get chunks");
         assert!(chunks.is_empty());
+    }
+
+    fn keyword_search_store(texts: &[&str]) -> DocumentStore {
+        let store = DocumentStore::in_memory().expect("store");
+        let doc_id = store
+            .add_document("keywords.txt", None, "text/plain")
+            .expect("add_document");
+        let chunks: Vec<_> = texts
+            .iter()
+            .enumerate()
+            .map(|(chunk_index, text)| NewDocumentChunk {
+                chunk_index,
+                text,
+                embedding: None,
+                model: None,
+                dims: None,
+                token_count: None,
+            })
+            .collect();
+        store
+            .add_chunks_batch(&doc_id, &chunks)
+            .expect("add_chunks_batch");
+        store
+    }
+
+    #[test]
+    fn keyword_search_chunks_treats_underscore_literally() {
+        let store = keyword_search_store(&["prefix foo_bar suffix", "fooXbar", "foobar"]);
+        let results = store.keyword_search_chunks("FOO_BAR", 10).expect("search");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].text, "prefix foo_bar suffix");
+        assert_eq!(results[0].score, 1.0);
+    }
+
+    #[test]
+    fn keyword_search_chunks_treats_percent_literally() {
+        let store = keyword_search_store(&["prefix 100% suffix", "1000", "100"]);
+        let results = store.keyword_search_chunks("100%", 10).expect("search");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].text, "prefix 100% suffix");
+        assert_eq!(results[0].score, 1.0);
+    }
+
+    #[test]
+    fn keyword_search_chunks_treats_backslashes_literally() {
+        for term in [
+            r"path\file",
+            r"trailing\",
+            r"double\\slash",
+            r"escaped\%",
+            r"escaped\_",
+        ] {
+            let text = format!("prefix {term} suffix");
+            let without_backslashes = term.replace('\\', "");
+            let store = keyword_search_store(&[&text, &without_backslashes, "unrelated"]);
+            let results = store.keyword_search_chunks(term, 10).expect("search");
+            assert_eq!(results.len(), 1, "query: {term}");
+            assert_eq!(results[0].text, text, "query: {term}");
+            assert_eq!(results[0].score, 1.0, "query: {term}");
+        }
+    }
+
+    #[test]
+    fn keyword_search_chunks_preserves_ordinary_search_and_ranking() {
+        let store = keyword_search_store(&[
+            "only alpha appears",
+            "prefix ALPHA BETA suffix",
+            "only beta appears",
+            "unrelated text",
+        ]);
+        let results = store
+            .keyword_search_chunks("alpha beta", 10)
+            .expect("search");
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].text, "prefix ALPHA BETA suffix");
+        assert_eq!(results[0].score, 1.0);
+        assert!(results[1..].iter().all(|chunk| chunk.score == 0.5));
+        assert!(
+            results
+                .iter()
+                .all(|chunk| chunk.document_name == "keywords.txt")
+        );
+
+        let limited = store
+            .keyword_search_chunks("alpha beta", 1)
+            .expect("limited search");
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].text, "prefix ALPHA BETA suffix");
+        assert!(
+            store
+                .keyword_search_chunks("missing", 10)
+                .expect("missing search")
+                .is_empty()
+        );
+        assert!(
+            store
+                .keyword_search_chunks(" \t ", 10)
+                .expect("empty search")
+                .is_empty()
+        );
     }
 
     #[test]
