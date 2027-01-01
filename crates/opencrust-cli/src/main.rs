@@ -1492,17 +1492,11 @@ async fn async_main(
         }
         Commands::Update { yes } => {
             init_tracing(&cli.log_level);
-            match update::run_update(yes).await {
-                Ok(_) => {}
-                Err(e) => println!("update failed: {}", e),
-            }
+            update::run_update(yes).await.context("update failed")?;
         }
         Commands::Rollback => {
             init_tracing(&cli.log_level);
-            match update::run_rollback() {
-                Ok(()) => {}
-                Err(e) => println!("rollback failed: {}", e),
-            }
+            update::run_rollback().context("rollback failed")?;
         }
         Commands::Uninstall { yes, keep_data } => {
             init_tracing(&cli.log_level);

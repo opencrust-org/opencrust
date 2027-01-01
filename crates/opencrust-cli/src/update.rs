@@ -239,7 +239,9 @@ pub async fn run_update(yes: bool) -> Result<bool> {
 
     println!();
     println!("Updated to v{latest}.");
-    println!("Restart the daemon to apply: opencrust restart");
+    println!(
+        "Restart using your original service manager or start command, preserving host, port and daemon settings."
+    );
 
     Ok(true)
 }
@@ -260,7 +262,9 @@ pub fn run_rollback() -> Result<()> {
     fs::rename(&backup_path, &current_exe).context("failed to restore backup")?;
 
     println!("Rolled back to previous version.");
-    println!("Restart the daemon to apply: opencrust restart");
+    println!(
+        "Restart using your original service manager or start command, preserving host, port and daemon settings."
+    );
 
     Ok(())
 }
