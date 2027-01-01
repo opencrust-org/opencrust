@@ -1,0 +1,14 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+!assets/
+!assets/**
+!sidecar/
+!sidecar/whatsapp-web/
+!sidecar/whatsapp-web/index.mjs
+!sidecar/whatsapp-web/package.json
+**/node_modules
+**/target
+**/.env*
