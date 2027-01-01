@@ -9,6 +9,11 @@ ignore = [
     "RUSTSEC-2026-0192", # ttf-parser unmaintained (transitive via pdf-extract/lopdf)
     "RUSTSEC-2026-0173", # proc-macro-error2 unmaintained (build-time, transitive via teloxide/aquamarine)
     "RUSTSEC-2024-0449", # unsafe-libyaml unmaintained (via serde_yaml, used for config parsing; no drop-in maintained replacement)
+    # chrono/chrono-tz unmaintained: no vulnerability, and chrono stays in the tree
+    # through rmcp, serenity, teloxide, cron and schemars even if our own crates
+    # move to jiff. Revisit when those deps migrate.
+    "RUSTSEC-2026-0543", # chrono unmaintained
+    "RUSTSEC-2026-0555", # chrono-tz unmaintained
 ]
 
 [licenses]
