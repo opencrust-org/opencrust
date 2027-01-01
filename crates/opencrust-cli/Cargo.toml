@@ -48,6 +48,7 @@ wiremock = "0.6"
 
 [features]
 default = []
+bedrock = ["opencrust-agents/bedrock", "opencrust-gateway/bedrock"]
 plugins = ["dep:opencrust-plugins"]
 vendored-tls = ["openssl/vendored"]
 

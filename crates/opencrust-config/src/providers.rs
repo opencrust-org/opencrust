@@ -83,6 +83,15 @@ pub static KNOWN_PROVIDERS: &[KnownProvider] = &[
         requires_api_key: false,
         is_local: true,
     },
+    KnownProvider {
+        id: "bedrock",
+        display_name: "Amazon Bedrock (AWS credentials)",
+        env_var: "AWS_PROFILE",
+        default_base_url: None,
+        default_model: None,
+        requires_api_key: false,
+        is_local: false,
+    },
 ];
 
 pub fn find_provider(id: &str) -> Option<&'static KnownProvider> {

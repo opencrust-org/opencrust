@@ -64,6 +64,16 @@ pub async fn build_agent_runtime(config: &AppConfig) -> (AgentRuntime, SendMessa
     // --- LLM Providers ---
     for (name, llm_config) in &config.llm {
         match llm_config.provider.as_str() {
+            #[cfg(feature = "bedrock")]
+            "bedrock" => match opencrust_agents::BedrockProvider::new(name, llm_config).await {
+                Ok(provider) => {
+                    runtime.register_provider(Arc::new(provider));
+                    info!("configured Bedrock provider: {name}");
+                }
+                Err(error) => warn!("skipping Bedrock provider {name}: {error}"),
+            },
+            #[cfg(not(feature = "bedrock"))]
+            "bedrock" => warn!("skipping {name}: rebuild OpenCrust with --features bedrock"),
             "anthropic" => {
                 let api_key = resolve_api_key(
                     llm_config.api_key.as_deref(),

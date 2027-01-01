@@ -1029,9 +1029,18 @@ async fn list_providers(
     let active_ids = state.agents.provider_ids();
     let default_id = state.agents.default_provider_id();
 
-    let mut providers: Vec<serde_json::Value> = Vec::with_capacity(KNOWN_PROVIDERS.len());
-    for (id, display, needs_key) in KNOWN_PROVIDERS {
-        let active = active_ids.contains(&id.to_string());
+    // The gateway operator must enable use of the host's AWS identity. Only
+    // expose Bedrock aliases already registered from the trusted config file.
+    let mut entries = KNOWN_PROVIDERS.to_vec();
+    for (alias, cfg) in &state.config.llm {
+        if cfg!(feature = "bedrock") && cfg.provider == "bedrock" && active_ids.contains(alias) {
+            entries.retain(|(id, _, _)| *id != alias);
+            entries.push((alias, "Amazon Bedrock", false));
+        }
+    }
+    let mut providers = Vec::with_capacity(entries.len());
+    for (id, display, needs_key) in entries {
+        let active = active_ids.iter().any(|active| active == id);
         let mut model = None;
         let mut models = Vec::new();
 
@@ -1060,8 +1069,8 @@ async fn list_providers(
             "id": id,
             "display_name": display,
             "active": active,
-            "is_default": default_id.as_deref() == Some(*id),
-            "needs_api_key": *needs_key,
+            "is_default": default_id.as_deref() == Some(id),
+            "needs_api_key": needs_key,
             "model": model,
             "models": models,
         }));
@@ -1674,6 +1683,64 @@ mod tests {
             Arc::new(AgentRuntime::new()),
             ChannelRegistry::new(),
         ))
+    }
+
+    #[cfg(feature = "bedrock")]
+    #[tokio::test]
+    async fn bedrock_is_only_activated_from_gateway_config() {
+        let inactive = test_state(None);
+        let (status, _) = add_provider(
+            axum::extract::State(inactive.clone()),
+            axum::Json(AddProviderRequest {
+                provider_type: "bedrock".into(),
+                api_key: None,
+                base_url: None,
+                model: Some("model".into()),
+                set_default: Some(true),
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(inactive.agents.provider_ids().is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.yml"),
+            r#"
+llm:
+  main:
+    provider: bedrock
+    region: us-east-1
+    model: us.anthropic.claude-haiku-4-5-20251001-v1:0
+memory:
+  enabled: false
+"#,
+        )
+        .unwrap();
+        let config = opencrust_config::ConfigLoader::with_dir(dir.path())
+            .load()
+            .unwrap();
+        let (runtime, _) = crate::bootstrap::build_agent_runtime(&config).await;
+        assert_eq!(runtime.provider_ids(), ["main"]);
+        let state = Arc::new(crate::state::AppState::new(
+            config,
+            Arc::new(runtime),
+            ChannelRegistry::new(),
+        ));
+        let axum::Json(list) = list_providers(axum::extract::State(state)).await;
+        let entry = list["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "main")
+            .unwrap();
+        assert_eq!(entry["display_name"], "Amazon Bedrock");
+        assert_eq!(
+            entry["models"][0],
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+        );
+        assert_eq!(entry["needs_api_key"], false);
+        assert_eq!(entry["active"], true);
     }
 
     fn protected_router(state: SharedState) -> Router {

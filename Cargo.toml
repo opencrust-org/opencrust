@@ -34,6 +34,11 @@ tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 hyper = "1"
 
+# Used only by the optional Bedrock provider.
+aws-config = "1.15"
+aws-sdk-bedrockruntime = "1.161"
+aws-smithy-types = "1.10"
+
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

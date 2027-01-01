@@ -1,12 +1,12 @@
 # Providers
 
-OpenCrust supports 15 LLM providers. Three are native implementations with provider-specific APIs. The remaining eleven use the OpenAI-compatible chat completions format and are built on top of the `OpenAiProvider` with custom base URLs.
+OpenCrust supports 15 LLM providers by default. Build with `--features bedrock` to add [Amazon Bedrock](bedrock.md).
 
 All providers support streaming responses and tool use.
 
 ## API Key Resolution
 
-For every provider, API keys are resolved in this order:
+API-key providers use the following order. Bedrock uses the gateway's AWS credential chain.
 
 1. **Credential vault** - `~/.opencrust/credentials/vault.json` (requires `OPENCRUST_VAULT_PASSPHRASE`)
 2. **Config file** - `api_key` field under the `llm:` section in `config.yml`
@@ -14,7 +14,7 @@ For every provider, API keys are resolved in this order:
 
 ## Custom Base URL
 
-All providers support custom base URLs via the `base_url` configuration field. This is useful for:
+Use `base_url` to customize a provider URL. Bedrock resolves its endpoint from the configured AWS region. Custom URLs are useful for:
 
 - **Proxies and gateways** - Route requests through a custom endpoint
 - **Self-hosted models** - Point to your own API server
@@ -61,6 +61,11 @@ The setup wizard validates base URLs to ensure they:
 - Are not empty or malformed
 
 ## Native Providers
+
+### Amazon Bedrock
+
+The optional [Bedrock provider](bedrock.md) uses Claude with Converse and ConverseStream.
+Select a region and model on the gateway before using it from a client.
 
 ### Anthropic Claude
 
@@ -344,6 +349,7 @@ vllm serve Qwen/Qwen2.5-7B-Instruct --port 8000
 ## Runtime Provider Switching
 
 You can add or switch providers at runtime without restarting the daemon.
+Bedrock must first be enabled in the gateway configuration.
 
 **REST API:**
 

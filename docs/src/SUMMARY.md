@@ -10,6 +10,7 @@
   - [LINE Setup](./channels/line.md)
 - [Integrations](./integrations.md)
 - [Providers](./providers.md)
+  - [Amazon Bedrock](./bedrock.md)
 - [Tools](./tools.md)
 - [MCP](./mcp.md)
 - [Security](./security.md)
