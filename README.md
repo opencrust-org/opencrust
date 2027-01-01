@@ -36,7 +36,7 @@
 
 ---
 
-A single 16 MB binary that runs your AI agents across Telegram, Discord, Slack, WhatsApp, WhatsApp Web, LINE, WeChat, iMessage and MQTT - with encrypted credential storage, config hot-reload, and 13 MB of RAM at idle. Built in Rust for the security and reliability that AI agents demand.
+OpenCrust runs AI agents across Telegram, Discord, Slack, WhatsApp, WhatsApp Web, LINE, WeChat, iMessage and MQTT. The Rust CLI includes encrypted credential storage and configuration hot-reload. WhatsApp Web also uses a Node.js sidecar.
 
 ## Quick Start
 
@@ -109,9 +109,7 @@ Pre-compiled binaries for Linux (x86_64, aarch64), macOS (Intel, Apple Silicon),
 
 | | |
 |---|---|
-| **Binary size** | 16 MB single binary |
-| **Memory at idle** | 13 MB |
-| **Cold start** | 3 ms |
+| **Distribution** | Native CLI binary; download size varies by platform |
 | **Credential storage** | AES-256-GCM encrypted vault |
 | **Auth default** | Enabled (WebSocket pairing) |
 | **Scheduling** | Cron, interval, one-shot |
