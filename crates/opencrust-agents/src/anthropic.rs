@@ -374,9 +374,10 @@ fn parse_sse_data(data: &str) -> Option<StreamEvent> {
             let delta = parsed.delta?;
             match delta.delta_type.as_str() {
                 "text_delta" => Some(StreamEvent::TextDelta(delta.text.unwrap_or_default())),
-                "input_json_delta" => Some(StreamEvent::InputJsonDelta(
-                    delta.partial_json.unwrap_or_default(),
-                )),
+                "input_json_delta" => Some(StreamEvent::InputJsonDelta {
+                    index: parsed.index.unwrap_or(0),
+                    json: delta.partial_json.unwrap_or_default(),
+                }),
                 _ => None,
             }
         }
@@ -645,6 +646,22 @@ mod tests {
             }
             _ => panic!("expected blocks content"),
         }
+    }
+
+    #[test]
+    fn parses_indexed_tool_block_events() {
+        let start = r#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_2","name":"echo"}}"#;
+        assert!(matches!(parse_sse_data(start).unwrap(),
+            StreamEvent::ToolUseStart { index: 2, id, name }
+            if id == "toolu_2" && name == "echo"));
+        let delta = r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"value\":2}"}}"#;
+        assert!(matches!(parse_sse_data(delta).unwrap(),
+            StreamEvent::InputJsonDelta { index: 2, json } if json == r#"{"value":2}"#));
+        let stop = r#"{"type":"content_block_stop","index":2}"#;
+        assert!(matches!(
+            parse_sse_data(stop).unwrap(),
+            StreamEvent::ContentBlockStop { index: 2 }
+        ));
     }
 
     #[test]

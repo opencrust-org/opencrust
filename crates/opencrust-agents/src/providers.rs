@@ -125,7 +125,7 @@ pub enum StreamEvent {
         name: String,
     },
     /// Partial JSON input for a tool use block.
-    InputJsonDelta(String),
+    InputJsonDelta { index: usize, json: String },
     /// A content block finished.
     ContentBlockStop { index: usize },
     /// The message is finishing with metadata.
