@@ -7,8 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Security
+- **Breaking:** When a gateway API key is set, it now protects the whole gateway. Previously the webchat page handed a valid 24-hour token to anyone who loaded it, which let unauthenticated visitors open the WebSocket and run the agent, and several REST endpoints (`/api/sessions*`, `/api/providers`, `/api/status`, `/api/usage`, `/api/mcp`) had no auth at all. Now:
+  - API clients must send `Authorization: Bearer <key>` (or `?token=<key>`). This includes `POST /api/sessions` and `/api/sessions/{id}/messages`.
+  - The webchat asks for the key once and gets an `HttpOnly`, `SameSite=Strict` session cookie (`POST /api/auth/login`, `POST /api/auth/logout`). Any key a previous version saved in the browser's localStorage is deleted.
+  - Cookie-authenticated writes and WebSocket upgrades must come from the gateway's own origin. Behind a reverse proxy, forward `Host` or set `X-Forwarded-Host`.
+  - Gateways with no key set are unaffected.
+- `opencrust chat` refuses to send the gateway key over plain `http://` to anything but this machine (loopback, `localhost`). Use `https://` or an SSH tunnel for a remote gateway.
 - Updated dependencies for 32 RustSec advisories published since November: wasmtime 49 -> 52.0.1 (plugins build only), rusqlite 0.32 -> 0.44 with the bundled SQLite fix (libsqlite3-sys 0.41, via r2d2_sqlite 0.39), serde_json 1.0.158, url 2.5.9 and quinn-udp 0.5.16.
 - **Breaking (building from source):** the minimum supported Rust version is now 1.98, required by wasmtime 52.
+
+### Fixed
+- `OPENCRUST_GATEWAY_API_KEY` was documented but never read. It is now honoured (resolution order: vault > `gateway.api_key` > env var), including by `opencrust chat` and `opencrust status`.
+- The webchat's session history and file upload failed with 401 when a gateway key was set, and with 403 when none was.
 
 ### Changed
 - **Breaking:** A2A task endpoints (`POST /a2a/tasks`, `GET /a2a/tasks/{id}`, `POST /a2a/tasks/{id}/cancel`) now require the gateway API key when one is configured, as the WebSocket endpoint already did. A2A callers must send `Authorization: Bearer <key>`. Gateways without a key are unaffected, and the agent card (`/.well-known/agent.json`) stays public.
