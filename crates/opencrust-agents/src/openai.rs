@@ -569,8 +569,9 @@ impl serde::Serialize for SyntheticEvent {
                 map.serialize_entry("id", id)?;
                 map.serialize_entry("name", name)?;
             }
-            StreamEvent::InputJsonDelta(json) => {
+            StreamEvent::InputJsonDelta { index, json } => {
                 map.serialize_entry("_synthetic", "input_json_delta")?;
+                map.serialize_entry("index", index)?;
                 map.serialize_entry("json", json)?;
             }
             StreamEvent::ContentBlockStop { index } => {
@@ -600,9 +601,10 @@ fn parse_synthetic_event(value: &serde_json::Value) -> Option<StreamEvent> {
             id: value.get("id")?.as_str()?.to_string(),
             name: value.get("name")?.as_str()?.to_string(),
         }),
-        "input_json_delta" => Some(StreamEvent::InputJsonDelta(
-            value.get("json")?.as_str()?.to_string(),
-        )),
+        "input_json_delta" => Some(StreamEvent::InputJsonDelta {
+            index: value.get("index")?.as_u64()? as usize,
+            json: value.get("json")?.as_str()?.to_string(),
+        }),
         "content_block_stop" => Some(StreamEvent::ContentBlockStop {
             index: value.get("index")?.as_u64()? as usize,
         }),
@@ -662,7 +664,10 @@ fn parse_stream_chunk(data: &str) -> Option<Vec<StreamEvent>> {
                 && let Some(args) = &func.arguments
                 && !args.is_empty()
             {
-                events.push(StreamEvent::InputJsonDelta(args.clone()));
+                events.push(StreamEvent::InputJsonDelta {
+                    index: tc.index,
+                    json: args.clone(),
+                });
             }
         }
     }
@@ -945,7 +950,9 @@ mod tests {
         // Subsequent chunk: argument fragment
         let data2 = r#"{"id":"chatcmpl-abc","object":"chat.completion.chunk","model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"cmd\":"}}]},"finish_reason":null}]}"#;
         let events2 = parse_stream_chunk(data2).unwrap();
-        assert!(matches!(&events2[0], StreamEvent::InputJsonDelta(s) if s == r#"{"cmd":"#));
+        assert!(
+            matches!(&events2[0], StreamEvent::InputJsonDelta { index: 0, json } if json == r#"{"cmd":"#)
+        );
     }
 
     #[test]
@@ -955,6 +962,63 @@ mod tests {
         assert!(
             matches!(&events[0], StreamEvent::MessageDelta { stop_reason: Some(r), .. } if r == "end_turn")
         );
+    }
+
+    #[test]
+    fn preserves_multiple_tool_indices_through_synthetic_events() {
+        let data = serde_json::json!({"choices": [{"index": 0, "delta": {
+            "tool_calls": [
+                {"index": 2, "id": "call_second", "function": {
+                    "name": "second", "arguments": "{\"b\":"}},
+                {"index": 0, "id": "call_first", "function": {
+                    "name": "first", "arguments": "{\"a\":"}}
+            ]
+        }}]})
+        .to_string();
+        let events = parse_stream_chunk(&data).unwrap();
+        assert_eq!(events.len(), 4);
+        assert!(
+            matches!(&events[0], StreamEvent::ToolUseStart { index: 2, id, name }
+            if id == "call_second" && name == "second")
+        );
+        // These events are pushed back through synthetic serialization in stream_complete.
+        let extras: Vec<_> = events
+            .into_iter()
+            .skip(1)
+            .map(|event| {
+                let data = serde_json::to_string(&SyntheticEvent(event)).unwrap();
+                parse_stream_chunk(&data).unwrap().remove(0)
+            })
+            .collect();
+        assert!(
+            matches!(&extras[0], StreamEvent::InputJsonDelta { index: 2, json }
+            if json == "{\"b\":")
+        );
+        assert!(
+            matches!(&extras[1], StreamEvent::ToolUseStart { index: 0, id, name }
+            if id == "call_first" && name == "first")
+        );
+        assert!(
+            matches!(&extras[2], StreamEvent::InputJsonDelta { index: 0, json }
+            if json == "{\"a\":")
+        );
+
+        let data = serde_json::json!({"choices": [{"index": 0, "delta": {
+            "tool_calls": [
+                {"index": 0, "function": {"arguments": "1}"}},
+                {"index": 2, "function": {"arguments": "2}"}}
+            ]
+        }}]})
+        .to_string();
+        let events = parse_stream_chunk(&data).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(
+            matches!(&events[0], StreamEvent::InputJsonDelta { index: 0, json }
+            if json == "1}")
+        );
+        let data = serde_json::to_string(&SyntheticEvent(events[1].clone())).unwrap();
+        assert!(matches!(&parse_stream_chunk(&data).unwrap()[0],
+            StreamEvent::InputJsonDelta { index: 2, json } if json == "2}"));
     }
 
     #[test]

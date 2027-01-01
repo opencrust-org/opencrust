@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -2440,7 +2440,8 @@ impl AgentRuntime {
                     // Consume stream, collecting the full response and forwarding text deltas
                     let mut response_text = String::new();
                     let mut tool_uses: Vec<(String, String, String)> = Vec::new(); // (id, name, input_json)
-                    let mut current_tool: Option<(String, String, String)> = None;
+                    let mut pending_tools: BTreeMap<usize, (String, String, String)> =
+                        BTreeMap::new();
                     let mut _stop_reason: Option<String> = None;
 
                     while let Some(event) = stream.next().await {
@@ -2449,16 +2450,16 @@ impl AgentRuntime {
                                 response_text.push_str(&text);
                                 let _ = delta_tx.send(text).await;
                             }
-                            StreamEvent::ToolUseStart { id, name, .. } => {
-                                current_tool = Some((id, name, String::new()));
+                            StreamEvent::ToolUseStart { index, id, name } => {
+                                pending_tools.insert(index, (id, name, String::new()));
                             }
-                            StreamEvent::InputJsonDelta(json) => {
-                                if let Some((_, _, ref mut input)) = current_tool {
+                            StreamEvent::InputJsonDelta { index, json } => {
+                                if let Some((_, _, input)) = pending_tools.get_mut(&index) {
                                     input.push_str(&json);
                                 }
                             }
-                            StreamEvent::ContentBlockStop { .. } => {
-                                if let Some(tool) = current_tool.take() {
+                            StreamEvent::ContentBlockStop { index } => {
+                                if let Some(tool) = pending_tools.remove(&index) {
                                     tool_uses.push(tool);
                                 }
                             }
@@ -2466,11 +2467,9 @@ impl AgentRuntime {
                                 stop_reason: sr,
                                 usage,
                             } => {
-                                // OpenAI/vLLM never sends ContentBlockStop, so flush the
-                                // in-flight tool when the stream signals tool_calls done.
-                                if let Some(tool) = current_tool.take() {
-                                    tool_uses.push(tool);
-                                }
+                                // OpenAI/vLLM never sends ContentBlockStop, so flush all
+                                // pending tools in index order when generation finishes.
+                                tool_uses.extend(std::mem::take(&mut pending_tools).into_values());
                                 _stop_reason = sr;
                                 if let Some(u) = usage {
                                     self.accumulate_usage(
@@ -2486,11 +2485,8 @@ impl AgentRuntime {
                         }
                     }
 
-                    // Safety flush: if ContentBlockStop was never emitted (OpenAI/vLLM
-                    // streaming), the last tool may still be pending.
-                    if let Some(tool) = current_tool.take() {
-                        tool_uses.push(tool);
-                    }
+                    // Safety flush for streams that end without per-block stops or metadata.
+                    tool_uses.extend(pending_tools.into_values());
 
                     if tool_uses.is_empty() {
                         full_response.push_str(&response_text);
@@ -3013,7 +3009,8 @@ impl AgentRuntime {
                 Ok(mut stream) => {
                     let mut response_text = String::new();
                     let mut tool_uses: Vec<(String, String, String)> = Vec::new();
-                    let mut current_tool: Option<(String, String, String)> = None;
+                    let mut pending_tools: BTreeMap<usize, (String, String, String)> =
+                        BTreeMap::new();
                     let mut _stop_reason: Option<String> = None;
 
                     while let Some(event) = stream.next().await {
@@ -3022,16 +3019,16 @@ impl AgentRuntime {
                                 response_text.push_str(&text);
                                 let _ = delta_tx.send(text).await;
                             }
-                            StreamEvent::ToolUseStart { id, name, .. } => {
-                                current_tool = Some((id, name, String::new()));
+                            StreamEvent::ToolUseStart { index, id, name } => {
+                                pending_tools.insert(index, (id, name, String::new()));
                             }
-                            StreamEvent::InputJsonDelta(json) => {
-                                if let Some((_, _, ref mut input)) = current_tool {
+                            StreamEvent::InputJsonDelta { index, json } => {
+                                if let Some((_, _, input)) = pending_tools.get_mut(&index) {
                                     input.push_str(&json);
                                 }
                             }
-                            StreamEvent::ContentBlockStop { .. } => {
-                                if let Some(tool) = current_tool.take() {
+                            StreamEvent::ContentBlockStop { index } => {
+                                if let Some(tool) = pending_tools.remove(&index) {
                                     tool_uses.push(tool);
                                 }
                             }
@@ -3039,11 +3036,9 @@ impl AgentRuntime {
                                 stop_reason: sr,
                                 usage,
                             } => {
-                                // OpenAI/vLLM never sends ContentBlockStop, so flush the
-                                // in-flight tool when the stream signals tool_calls done.
-                                if let Some(tool) = current_tool.take() {
-                                    tool_uses.push(tool);
-                                }
+                                // OpenAI/vLLM never sends ContentBlockStop, so flush all
+                                // pending tools in index order when generation finishes.
+                                tool_uses.extend(std::mem::take(&mut pending_tools).into_values());
                                 _stop_reason = sr;
                                 if let Some(u) = usage {
                                     self.accumulate_usage(
@@ -3059,11 +3054,8 @@ impl AgentRuntime {
                         }
                     }
 
-                    // Safety flush: if ContentBlockStop was never emitted (OpenAI/vLLM
-                    // streaming), the last tool may still be pending.
-                    if let Some(tool) = current_tool.take() {
-                        tool_uses.push(tool);
-                    }
+                    // Safety flush for streams that end without per-block stops or metadata.
+                    tool_uses.extend(pending_tools.into_values());
 
                     if tool_uses.is_empty() {
                         full_response.push_str(&response_text);
@@ -4030,6 +4022,251 @@ fn parse_compression_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct StreamingToolProvider {
+        events: Mutex<Option<Vec<StreamEvent>>>,
+        requests: Mutex<Vec<LlmRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for StreamingToolProvider {
+        fn provider_id(&self) -> &str {
+            "streaming-test"
+        }
+
+        async fn complete(&self, _request: &LlmRequest) -> Result<crate::providers::LlmResponse> {
+            panic!("streaming must not fall back to complete")
+        }
+
+        async fn stream_complete(
+            &self,
+            request: &LlmRequest,
+        ) -> Result<std::pin::Pin<Box<dyn futures::Stream<Item = Result<StreamEvent>> + Send>>>
+        {
+            self.requests.lock().unwrap().push(request.clone());
+            let events = self.events.lock().unwrap().take().unwrap_or_else(|| {
+                vec![
+                    StreamEvent::TextDelta("done".into()),
+                    StreamEvent::MessageStop,
+                ]
+            });
+            Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
+        }
+
+        async fn health_check(&self) -> Result<bool> {
+            Ok(true)
+        }
+    }
+
+    struct RecordingTool {
+        name: &'static str,
+        calls: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for RecordingTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn description(&self) -> &str {
+            "Record a streamed tool call"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+
+        async fn execute(
+            &self,
+            _context: &ToolContext,
+            input: serde_json::Value,
+        ) -> Result<ToolOutput> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((self.name.into(), input.clone()));
+            Ok(ToolOutput::success(input.to_string()))
+        }
+    }
+
+    async fn assert_streamed_tools(events: Vec<StreamEvent>, summarized: bool) {
+        let provider = Arc::new(StreamingToolProvider {
+            events: Mutex::new(Some(events)),
+            requests: Mutex::new(Vec::new()),
+        });
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut runtime = AgentRuntime::new();
+        runtime.register_provider(provider.clone());
+        for name in ["first", "second"] {
+            runtime.register_tool(Box::new(RecordingTool {
+                name,
+                calls: calls.clone(),
+            }));
+        }
+        let (tx, mut rx) = mpsc::channel(16);
+        let response = if summarized {
+            runtime
+                .process_message_streaming_with_context_and_summary(
+                    "test",
+                    "run tools",
+                    &[],
+                    tx,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+                .0
+        } else {
+            runtime
+                .process_message_streaming("test", "run tools", &[], tx)
+                .await
+                .unwrap()
+        };
+        assert_eq!(response, "done");
+        assert_eq!(rx.recv().await.as_deref(), Some("done"));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                ("first".into(), serde_json::json!({"value": 1})),
+                ("second".into(), serde_json::json!({"value": 2})),
+            ]
+        );
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let messages = &requests[1].messages;
+        let MessagePart::Parts(blocks) = &messages[messages.len() - 2].content else {
+            panic!("expected assistant tool blocks");
+        };
+        assert_eq!(blocks.len(), 2);
+        for (block, (expected_id, expected_name, value)) in blocks
+            .iter()
+            .zip([("call_first", "first", 1), ("call_second", "second", 2)])
+        {
+            let ContentBlock::ToolUse { id, name, input } = block else {
+                panic!("expected tool use");
+            };
+            assert_eq!(id, expected_id);
+            assert_eq!(name, expected_name);
+            assert_eq!(input, &serde_json::json!({"value": value}));
+        }
+        let MessagePart::Parts(results) = &messages[messages.len() - 1].content else {
+            panic!("expected tool results");
+        };
+        assert_eq!(results.len(), 2);
+        for (block, (expected_id, value)) in
+            results.iter().zip([("call_first", 1), ("call_second", 2)])
+        {
+            let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+            } = block
+            else {
+                panic!("expected tool result");
+            };
+            assert_eq!(tool_use_id, expected_id);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(content).unwrap(),
+                serde_json::json!({"value": value})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_openai_interleaved_tools_in_both_paths() {
+        for summarized in [false, true] {
+            // Cover finish metadata, [DONE], and bare EOF independently.
+            for ending in 0..3 {
+                let mut events = vec![
+                    StreamEvent::ToolUseStart {
+                        index: 2,
+                        id: "call_second".into(),
+                        name: "second".into(),
+                    },
+                    StreamEvent::InputJsonDelta {
+                        index: 2,
+                        json: r#"{"value":"#.into(),
+                    },
+                    StreamEvent::ToolUseStart {
+                        index: 0,
+                        id: "call_first".into(),
+                        name: "first".into(),
+                    },
+                    StreamEvent::InputJsonDelta {
+                        index: 0,
+                        json: r#"{"value":"#.into(),
+                    },
+                    StreamEvent::InputJsonDelta {
+                        index: 2,
+                        json: "2".into(),
+                    },
+                    StreamEvent::InputJsonDelta {
+                        index: 0,
+                        json: "1}".into(),
+                    },
+                    StreamEvent::InputJsonDelta {
+                        index: 2,
+                        json: "}".into(),
+                    },
+                ];
+                if ending == 0 {
+                    events.push(StreamEvent::MessageDelta {
+                        stop_reason: Some("tool_use".into()),
+                        usage: None,
+                    });
+                }
+                if ending != 2 {
+                    events.push(StreamEvent::MessageStop);
+                }
+                assert_streamed_tools(events, summarized).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_anthropic_block_stops_in_both_paths() {
+        for summarized in [false, true] {
+            assert_streamed_tools(
+                vec![
+                    StreamEvent::ToolUseStart {
+                        index: 1,
+                        id: "call_first".into(),
+                        name: "first".into(),
+                    },
+                    StreamEvent::InputJsonDelta {
+                        index: 1,
+                        json: r#"{"value":"#.into(),
+                    },
+                    // A stop for a text block must not finalize the active tool.
+                    StreamEvent::ContentBlockStop { index: 0 },
+                    StreamEvent::InputJsonDelta {
+                        index: 1,
+                        json: "1}".into(),
+                    },
+                    StreamEvent::ContentBlockStop { index: 1 },
+                    StreamEvent::ToolUseStart {
+                        index: 2,
+                        id: "call_second".into(),
+                        name: "second".into(),
+                    },
+                    StreamEvent::InputJsonDelta {
+                        index: 2,
+                        json: r#"{"value":2}"#.into(),
+                    },
+                    StreamEvent::ContentBlockStop { index: 2 },
+                    StreamEvent::MessageDelta {
+                        stop_reason: Some("tool_use".into()),
+                        usage: None,
+                    },
+                    StreamEvent::MessageStop,
+                ],
+                summarized,
+            )
+            .await;
+        }
+    }
 
     fn make_msg(role: ChatRole, text: &str) -> ChatMessage {
         ChatMessage {
