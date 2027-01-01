@@ -9,8 +9,9 @@ COPY assets/ assets/
 COPY sidecar/whatsapp-web/index.mjs sidecar/whatsapp-web/package.json sidecar/whatsapp-web/package-lock.json sidecar/whatsapp-web/
 RUN cargo build --locked --release --package opencrust --bin opencrust
 
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+FROM ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libssl3t64 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /build/target/release/opencrust /usr/local/bin/opencrust
 RUN useradd -m -s /bin/bash opencrust
