@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use colored::Colorize;
 use reqwest::Client;
 use std::io::{self, BufRead, Write};
+use url::{Host, Url};
 
 use crate::banner;
 
@@ -76,11 +77,54 @@ impl ChatSession {
     }
 }
 
+/// Refuse to put the gateway key on the wire in cleartext.
+///
+/// `--url` can point anywhere, and the key rides on every request as a Bearer
+/// header. Over `https://` that is fine. Over `http://` it is only sent to this
+/// machine; a remote gateway must be reached over `https://` or through an SSH
+/// tunnel to a local port.
+fn check_key_transport(url: &Url) -> Result<()> {
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if targets_this_machine(url) => Ok(()),
+        "http" => anyhow::bail!(
+            "refusing to send the gateway API key to {} over unencrypted http:// - \
+             use an https:// URL, or an SSH tunnel (ssh -L 3888:127.0.0.1:3888 <host>) \
+             and --url http://127.0.0.1:3888",
+            url.host_str().unwrap_or("<no host>")
+        ),
+        other => {
+            anyhow::bail!("unsupported gateway URL scheme '{other}' - use http:// or https://")
+        }
+    }
+}
+
+/// True when connecting to `url` cannot leave this machine: a loopback address,
+/// `localhost`, or an unspecified address (0.0.0.0 / ::), which the OS routes
+/// to the local host.
+fn targets_this_machine(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        // `Url` lowercases domains for http(s), so a plain comparison suffices.
+        Some(Host::Domain(domain)) => domain == "localhost",
+        None => false,
+    }
+}
+
 pub async fn run(
     base_url: String,
     agent_id: Option<String>,
     api_key: Option<String>,
 ) -> Result<()> {
+    let parsed =
+        Url::parse(&base_url).with_context(|| format!("invalid gateway URL '{base_url}'"))?;
+    if api_key.is_some() {
+        check_key_transport(&parsed)?;
+    }
+    // Drop any trailing slash so the request paths below don't become `//api/...`.
+    let base_url = base_url.trim_end_matches('/').to_string();
+
     let mut session = ChatSession::new(base_url.clone(), agent_id.clone(), api_key);
 
     banner::print_chat_banner(&base_url, agent_id.as_deref());
@@ -160,4 +204,53 @@ pub async fn run(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(url: &str) -> Result<()> {
+        check_key_transport(&Url::parse(url).unwrap())
+    }
+
+    #[test]
+    fn key_is_sent_over_https_to_any_host() {
+        assert!(check("https://gateway.example.com").is_ok());
+        assert!(check("https://203.0.113.7:3888").is_ok());
+    }
+
+    #[test]
+    fn key_is_sent_over_http_only_to_this_machine() {
+        for url in [
+            "http://127.0.0.1:3888",
+            "http://127.8.9.10:3888",
+            "http://localhost:3888",
+            "http://LOCALHOST:3888",
+            "http://[::1]:3888",
+            "http://0.0.0.0:3888",
+            "http://[::]:3888",
+        ] {
+            assert!(check(url).is_ok(), "{url} should be allowed");
+        }
+    }
+
+    #[test]
+    fn key_is_refused_over_http_to_other_hosts() {
+        for url in [
+            "http://192.168.1.20:3888",
+            "http://gateway.example.com",
+            "http://localhost.example.com:3888",
+            "http://[::ffff:203.0.113.7]:3888",
+        ] {
+            let err = check(url).unwrap_err().to_string();
+            assert!(err.contains("unencrypted"), "{url}: {err}");
+        }
+    }
+
+    #[test]
+    fn non_http_schemes_are_refused() {
+        assert!(check("ws://127.0.0.1:3888").is_err());
+        assert!(check("ftp://127.0.0.1").is_err());
+    }
 }

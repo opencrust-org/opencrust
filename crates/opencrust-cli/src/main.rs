@@ -894,6 +894,10 @@ async fn async_main(
             println!();
             println!("Gateway status:");
             let client = reqwest::Client::new();
+            // Sending the key over plain http is safe here, unlike `chat --url`:
+            // this is the gateway's own bind address from config, and a gateway
+            // can only bind to this machine's addresses, so the request never
+            // leaves the host.
             let mut request = client.get(format!(
                 "http://{}:{}/api/status",
                 config.gateway.host, config.gateway.port

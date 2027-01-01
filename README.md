@@ -94,8 +94,10 @@ opencrust start           # or: opencrust start -d  (daemon mode)
 # Open terminal chat
 opencrust chat
 opencrust chat --agent coder           # start with a named agent
-opencrust chat --url http://host:3888  # connect to a remote gateway
+opencrust chat --url https://host:3888  # connect to a remote gateway
 ```
+
+If the gateway has an API key, `opencrust chat` sends it over plain `http://` only to this machine (`127.0.0.1`, `::1`, `localhost`). To reach a remote gateway, use `https://` or an SSH tunnel: `ssh -L 3888:127.0.0.1:3888 host`, then `opencrust chat`.
 
 <img src="assets/demo.gif" alt="OpenCrust terminal chat demo" width="720">
 

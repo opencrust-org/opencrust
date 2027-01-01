@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - The webchat asks for the key once and gets an `HttpOnly`, `SameSite=Strict` session cookie (`POST /api/auth/login`, `POST /api/auth/logout`). Any key a previous version saved in the browser's localStorage is deleted.
   - Cookie-authenticated writes and WebSocket upgrades must come from the gateway's own origin. Behind a reverse proxy, forward `Host` or set `X-Forwarded-Host`.
   - Gateways with no key set are unaffected.
+- `opencrust chat` refuses to send the gateway key over plain `http://` to anything but this machine (loopback, `localhost`). Use `https://` or an SSH tunnel for a remote gateway.
 - Updated dependencies for 32 RustSec advisories published since November: wasmtime 49 -> 52.0.1 (plugins build only), rusqlite 0.32 -> 0.44 with the bundled SQLite fix (libsqlite3-sys 0.41, via r2d2_sqlite 0.39), serde_json 1.0.158, url 2.5.9 and quinn-udp 0.5.16.
 - **Breaking (building from source):** the minimum supported Rust version is now 1.98, required by wasmtime 52.
 

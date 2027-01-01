@@ -2551,6 +2551,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "walkdir",
  "windows-sys 0.52.0",
  "wiremock",
