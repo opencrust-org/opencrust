@@ -203,11 +203,7 @@ fn preserves_inline_images_and_rejects_unsupported_content() {
 }
 
 fn start() -> response::Events {
-    start_with(request().tools)
-}
-
-fn start_with(tools: Vec<ToolDefinition>) -> response::Events {
-    let mut state = response::Events::new(tools);
+    let mut state = response::Events::default();
     state
         .push(Event::MessageStart(
             aws::MessageStartEvent::builder()
@@ -220,13 +216,19 @@ fn start_with(tools: Vec<ToolDefinition>) -> response::Events {
 }
 
 fn call(state: &mut response::Events, index: i32, id: &str, fragments: &[&str]) -> Result<()> {
-    open_call(state, index, id, fragments)?;
+    open_call(state, index, id, "lookup", fragments)?;
     close_call(state, index)
 }
 
-fn open_call(state: &mut response::Events, index: i32, id: &str, fragments: &[&str]) -> Result<()> {
+fn open_call(
+    state: &mut response::Events,
+    index: i32,
+    id: &str,
+    name: &str,
+    fragments: &[&str],
+) -> Result<()> {
     let tool = aws::ToolUseBlockStart::builder()
-        .name("lookup")
+        .name(name)
         .tool_use_id(id)
         .build()
         .unwrap();
@@ -314,25 +316,21 @@ fn holds_tool_events_until_stop_and_trailing_usage() {
 
 #[test]
 fn parameterless_tool_accepts_an_empty_delta_but_never_malformed_json() {
-    let mut tools = request().tools;
-    tools[0].input_schema = json!({"type":"object","properties":{}});
-    let mut state = start_with(tools.clone());
+    let mut state = start();
     call(&mut state, 0, "empty", &[""]).unwrap();
     state.push(stop(aws::StopReason::ToolUse)).unwrap();
     state.push(metadata()).unwrap();
     state.finish().unwrap();
     assert!(matches!(&state.pending[1], StreamEvent::InputJsonDelta(data) if data == "{}"));
-    assert!(call(&mut start_with(tools), 0, "bad", &["{"]).is_err());
+    assert!(call(&mut start(), 0, "bad", &["{"]).is_err());
 }
 
 #[test]
 fn rejects_partial_or_malformed_batches_before_releasing_any_call() {
     for (id, input) in [
-        ("b", ""),
+        (" ", "{}"),
         ("b", "{"),
-        ("b", "{}"),
         ("b", "[]"),
-        ("b", r#"{"city":42}"#),
         ("a", r#"{"city":"Lima"}"#),
     ] {
         let mut state = start();
@@ -345,6 +343,29 @@ fn rejects_partial_or_malformed_batches_before_releasing_any_call() {
     assert!(state.finish().is_err());
     assert!(state.push(stop(aws::StopReason::MaxTokens)).is_err());
     assert!(state.pending.is_empty());
+    assert!(start().push(stop(aws::StopReason::ToolUse)).is_err());
+    let mut state = start();
+    open_call(&mut state, 0, "a", "", &["{}"]).unwrap();
+    assert!(close_call(&mut state, 0).is_err());
+}
+
+#[test]
+fn streams_recoverable_tool_calls_unchanged_after_usage() {
+    let mut state = start();
+    call(&mut state, 0, "a", &[r#"{"city":42}"#]).unwrap();
+    open_call(&mut state, 1, "b", "unknown", &["{}"]).unwrap();
+    close_call(&mut state, 1).unwrap();
+    state.push(stop(aws::StopReason::ToolUse)).unwrap();
+    assert!(state.pending.is_empty());
+    state.push(metadata()).unwrap();
+    state.finish().unwrap();
+    assert!(
+        matches!(&state.pending[1], StreamEvent::InputJsonDelta(data) if data == r#"{"city":42}"#)
+    );
+    assert!(
+        matches!(&state.pending[3], StreamEvent::ToolUseStart { id, name, .. } if id == "b" && name == "unknown")
+    );
+    assert!(matches!(&state.pending[4], StreamEvent::InputJsonDelta(data) if data == "{}"));
 }
 
 #[test]
@@ -359,8 +380,8 @@ fn rejects_eof_after_message_stop_before_releasing_tools() {
 #[test]
 fn interleaved_tools_are_emitted_once_in_index_order() {
     let mut state = start();
-    open_call(&mut state, 0, "first", &[r#"{"city":"Lima"}"#]).unwrap();
-    open_call(&mut state, 1, "second", &[r#"{"city":"Oslo"}"#]).unwrap();
+    open_call(&mut state, 0, "first", "lookup", &[r#"{"city":"Lima"}"#]).unwrap();
+    open_call(&mut state, 1, "second", "lookup", &[r#"{"city":"Oslo"}"#]).unwrap();
     close_call(&mut state, 1).unwrap();
     close_call(&mut state, 0).unwrap();
     state.push(stop(aws::StopReason::ToolUse)).unwrap();
@@ -387,7 +408,7 @@ fn interleaved_tools_are_emitted_once_in_index_order() {
 fn closed_tool_indices_cannot_be_reused() {
     let mut state = start();
     call(&mut state, 0, "a", &[r#"{"city":"Lima"}"#]).unwrap();
-    assert!(open_call(&mut state, 0, "b", &[]).is_err());
+    assert!(open_call(&mut state, 0, "b", "lookup", &[]).is_err());
     assert!(state.pending.is_empty());
 }
 
@@ -414,18 +435,72 @@ fn omits_blank_text_next_to_assistant_tool_calls() {
 }
 
 #[tokio::test]
-async fn invalid_argument_type_rejects_the_entire_nonstreaming_batch() {
+async fn runtime_returns_tool_errors_to_bedrock_and_continues() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "output":{"message":{"role":"assistant","content":[
-                {"toolUse":{"toolUseId":"a","name":"lookup","input":{"city":"Lima"}}},
-                {"toolUse":{"toolUseId":"b","name":"lookup","input":{"city":42}}}
+                {"toolUse":{"toolUseId":"a","name":"missing_tool","input":{}}},
+                {"toolUse":{"toolUseId":"b","name":"file_read","input":{"path":42}}}
+            ]}},
+            "stopReason":"tool_use"
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "output":{"message":{"role":"assistant","content":[{"text":"Which file?"}]}},
+            "stopReason":"end_turn"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut runtime = crate::AgentRuntime::new();
+    runtime.register_provider(std::sync::Arc::new(test_provider(&server)));
+    runtime.register_tool(Box::new(crate::FileReadTool::new(None)));
+    let reply = runtime
+        .process_message("test", "Read it", &[])
+        .await
+        .unwrap();
+    assert_eq!(reply, "Which file?");
+
+    let requests = server.received_requests().await.unwrap();
+    let body = requests[1].body_json::<Value>().unwrap();
+    let results = &body["messages"][2]["content"];
+    assert_eq!(results[0]["toolResult"]["toolUseId"], "a");
+    assert_eq!(
+        results[0]["toolResult"]["content"][0]["text"],
+        "unknown tool: missing_tool"
+    );
+    assert_eq!(results[1]["toolResult"]["toolUseId"], "b");
+    assert!(
+        results[1]["toolResult"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("path")
+    );
+}
+
+#[tokio::test]
+async fn accepts_tool_calls_without_resolving_schema_references() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "output":{"message":{"role":"assistant","content":[
+                {"toolUse":{"toolUseId":"a","name":"lookup","input":{"city":"Lima"}}}
             ]}},
             "stopReason":"tool_use"
         })))
         .expect(1)
         .mount(&server)
         .await;
-    assert!(test_provider(&server).complete(&request()).await.is_err());
+    let mut req = request();
+    req.tools[0].input_schema = json!({"type":"object","$ref":"https://example.invalid/schema"});
+    let response = test_provider(&server).complete(&req).await.unwrap();
+    assert!(
+        matches!(&response.content[0], ContentBlock::ToolUse { input, .. } if input["city"] == "Lima")
+    );
 }

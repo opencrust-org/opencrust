@@ -126,7 +126,7 @@ impl LlmProvider for BedrockProvider {
             .send()
             .await
             .map_err(service_error)?;
-        response::complete(model, &request.tools, result)
+        response::complete(model, result)
     }
 
     async fn stream_complete(
@@ -153,7 +153,7 @@ impl LlmProvider for BedrockProvider {
                 return Ok(Box::pin(stream::once(async move { Err(error) })));
             }
         };
-        let state = response::Events::new(request.tools.clone());
+        let state = response::Events::default();
         let events = stream::try_unfold(
             (output.stream, state),
             |(mut receiver, mut state)| async move {
@@ -204,24 +204,34 @@ fn invalid(message: &str) -> Error {
 fn service_error<E: ProvideErrorMetadata, R>(error: SdkError<E, R>) -> Error {
     match error {
         SdkError::TimeoutError(_) => invalid("request timed out"),
-        SdkError::DispatchFailure(_) => {
+        SdkError::DispatchFailure(err) => {
+            tracing::debug!(
+                timeout = err.is_timeout(),
+                io = err.is_io(),
+                user = err.is_user(),
+                "Bedrock request dispatch failed"
+            );
             invalid("connection failed, check AWS credentials and region")
         }
         SdkError::ConstructionFailure(_) => {
             invalid("could not prepare request, check AWS configuration")
         }
-        SdkError::ServiceError(err) => invalid(match err.err().code() {
-            Some("AccessDeniedException") => {
-                "access denied, check model access and IAM permissions"
-            }
-            Some("ExpiredTokenException") => "AWS session expired",
-            Some("ResourceNotFoundException" | "ValidationException") => {
-                "check model ID, region and supported request parameters"
-            }
-            Some("ThrottlingException") => "request throttled",
-            Some("ServiceUnavailableException") => "service unavailable",
-            _ => "inference failed",
-        }),
+        SdkError::ServiceError(err) => {
+            let code = err.err().code();
+            tracing::debug!(aws_error_code = code, "Bedrock service error");
+            invalid(match code {
+                Some("AccessDeniedException") => {
+                    "access denied, check model access and IAM permissions"
+                }
+                Some("ExpiredTokenException") => "AWS session expired",
+                Some("ResourceNotFoundException" | "ValidationException") => {
+                    "check model ID, region and supported request parameters"
+                }
+                Some("ThrottlingException") => "request throttled",
+                Some("ServiceUnavailableException") => "service unavailable",
+                _ => "inference failed",
+            })
+        }
         _ => invalid("could not read response"),
     }
 }

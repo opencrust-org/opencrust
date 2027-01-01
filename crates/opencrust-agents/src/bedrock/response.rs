@@ -5,7 +5,7 @@ use aws_smithy_types::{Document, Number};
 use opencrust_common::Result;
 use serde_json::Value;
 
-use crate::{ContentBlock, LlmResponse, StreamEvent, ToolDefinition, providers::Usage};
+use crate::{ContentBlock, LlmResponse, StreamEvent, providers::Usage};
 
 use super::invalid;
 
@@ -36,24 +36,14 @@ fn json(doc: Document) -> Result<Value> {
     })
 }
 
-fn validate_call(
-    tools: &[ToolDefinition],
-    ids: &mut HashSet<String>,
-    id: &str,
-    name: &str,
-    input: &Value,
-) -> Result<()> {
-    let tool = tools
-        .iter()
-        .find(|t| t.name == name)
-        .ok_or_else(|| invalid("model requested an unknown tool"))?;
-    if id.trim().is_empty() || !ids.insert(id.to_owned()) || !input.is_object() {
+// The runtime reports unknown tools and bad arguments back to the model.
+fn validate_call(ids: &mut HashSet<String>, id: &str, name: &str, input: &Value) -> Result<()> {
+    if id.trim().is_empty()
+        || name.trim().is_empty()
+        || !input.is_object()
+        || !ids.insert(id.to_owned())
+    {
         return Err(invalid("invalid or duplicate tool call"));
-    }
-    let validator = jsonschema::validator_for(&tool.input_schema)
-        .map_err(|_| invalid("invalid tool schema"))?;
-    if !validator.is_valid(input) {
-        return Err(invalid("tool arguments do not match the input schema"));
     }
     Ok(())
 }
@@ -68,11 +58,7 @@ fn validate_stop(reason: &str, has_calls: bool) -> Result<()> {
     }
 }
 
-pub(super) fn complete(
-    model: &str,
-    tools: &[ToolDefinition],
-    output: ConverseOutput,
-) -> Result<LlmResponse> {
+pub(super) fn complete(model: &str, output: ConverseOutput) -> Result<LlmResponse> {
     let Some(aws::ConverseOutput::Message(message)) = output.output else {
         return Err(invalid("missing response message"));
     };
@@ -86,7 +72,7 @@ pub(super) fn complete(
             aws::ContentBlock::Text(text) => ContentBlock::Text { text },
             aws::ContentBlock::ToolUse(call) => {
                 let input = json(call.input)?;
-                validate_call(tools, &mut ids, &call.tool_use_id, &call.name, &input)?;
+                validate_call(&mut ids, &call.tool_use_id, &call.name, &input)?;
                 ContentBlock::ToolUse {
                     id: call.tool_use_id,
                     name: call.name,
@@ -122,7 +108,6 @@ enum Block {
 /// stop reason and trailing metadata have been checked.
 #[derive(Default)]
 pub(super) struct Events {
-    tools: Vec<ToolDefinition>,
     started: bool,
     // A closed slot stays occupied so its index cannot be reused.
     blocks: Vec<Option<Block>>,
@@ -135,13 +120,6 @@ pub(super) struct Events {
 }
 
 impl Events {
-    pub fn new(tools: Vec<ToolDefinition>) -> Self {
-        Self {
-            tools,
-            ..Self::default()
-        }
-    }
-
     pub fn push(&mut self, event: aws::ConverseStreamOutput) -> Result<()> {
         use aws::ConverseStreamOutput as Event;
         if !self.started {
@@ -205,12 +183,11 @@ impl Events {
                         .pending
                         .push_back(StreamEvent::ContentBlockStop { index }),
                     Some(Block::Tool { id, name, input }) => {
-                        // Claude can close a parameterless tool after a zero-byte
-                        // delta. Validate the empty object against the schema too.
+                        // Claude can send a zero-byte delta for a parameterless tool.
                         let input = if input.is_empty() { "{}".into() } else { input };
                         let args = serde_json::from_str(&input)
                             .map_err(|_| invalid("invalid tool JSON"))?;
-                        validate_call(&self.tools, &mut self.ids, &id, &name, &args)?;
+                        validate_call(&mut self.ids, &id, &name, &args)?;
                         self.calls.insert(
                             index,
                             [

@@ -26,8 +26,10 @@ llm:
 ```
 
 This example uses a US cross-Region profile. Requests can be processed in
-another US region. Grant `bedrock:InvokeModel` and
-`bedrock:InvokeModelWithResponseStream` on the chosen profile and its
+another US region. The configured model is the default. Authorized gateway
+clients can request a different model for each message. Use the gateway's
+IAM policy to limit which models they can invoke. Scope `bedrock:InvokeModel`
+and `bedrock:InvokeModelWithResponseStream` to the chosen profile and its
 destination models. See [AWS inference profile permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html).
 
 ## Credentials
@@ -61,8 +63,10 @@ Calls send the conversation, system prompt, tool definitions, tool results
 and any inline images to AWS and incur inference charges.
 
 The provider supports text, inline PNG, JPEG, GIF and WebP data URLs and
-client-side tool calls on compatible Claude models. OpenCrust checks each
-call against its input schema locally before handing the batch to the agent.
-Streamed calls are released in block order after the stop and usage events.
+client-side tool calls on compatible Claude models. If Claude requests an
+unknown tool or a tool rejects its arguments, the agent sends the error
+back to Claude so it can correct the call.
+The provider rejects malformed responses and releases streamed calls in
+block order after the stop and usage events.
 Remote image URLs, extended thinking, embeddings and automatic
 model discovery are outside this provider's scope.
