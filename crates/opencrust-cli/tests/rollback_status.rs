@@ -11,7 +11,7 @@ fn missing_backup_returns_failure_and_preserves_the_installation() {
         .current_dir(root.path())
         .env_clear()
         .env("HOME", root.path())
-        .env("XDG_CONFIG_HOME", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
         .output()
         .unwrap();
     assert!(!output.status.success());
