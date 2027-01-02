@@ -9,6 +9,7 @@
 !sidecar/whatsapp-web/
 !sidecar/whatsapp-web/index.mjs
 !sidecar/whatsapp-web/package.json
+!sidecar/whatsapp-web/package-lock.json
 **/node_modules
 **/target
 **/.env*

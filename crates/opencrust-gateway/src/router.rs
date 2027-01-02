@@ -9,7 +9,6 @@ use axum::routing::{get, post};
 use opencrust_security::credentials::vault_passphrase_available;
 use tower_governor::GovernorLayer;
 use tower_governor::governor::GovernorConfigBuilder;
-use tower_http::services::ServeDir;
 use url::form_urlencoded;
 
 use crate::a2a;
@@ -135,7 +134,7 @@ pub fn build_router(
             get(handle_google_integration_callback),
         )
         .route("/.well-known/agent.json", get(a2a::agent_card))
-        .nest_service("/assets", ServeDir::new("assets"))
+        .route("/assets/{*path}", get(webchat_asset))
         .merge(protected_routes)
         .merge(protected_integration_routes)
         .merge(whatsapp_routes)
@@ -151,14 +150,35 @@ async fn health() -> &'static str {
 
 /// GET / - the webchat shell. Public and credential-free: the page logs in
 /// through `/api/auth/login` when the gateway requires it.
-async fn web_chat() -> Html<String> {
-    let html =
-        if let Ok(content) = std::fs::read_to_string("crates/opencrust-gateway/src/webchat.html") {
-            content
-        } else {
-            include_str!("webchat.html").to_string()
+async fn web_chat() -> Html<&'static str> {
+    Html(include_str!("webchat.html"))
+}
+
+// Ship a matching UI with every standalone executable, even after self-update.
+async fn webchat_asset(
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> axum::response::Response {
+    macro_rules! asset {
+        ($file:literal, $mime:literal) => {
+            (
+                [(axum::http::header::CONTENT_TYPE, $mime)],
+                &include_bytes!(concat!("../../../assets/", $file))[..],
+            )
+                .into_response()
         };
-    Html(html)
+    }
+    match path.as_str() {
+        "webchat/main.js" => asset!("webchat/main.js", "text/javascript"),
+        "webchat/styles.css" => asset!("webchat/styles.css", "text/css"),
+        "webchat/integrations/main.js" => asset!("webchat/integrations/main.js", "text/javascript"),
+        "webchat/integrations/google.js" => {
+            asset!("webchat/integrations/google.js", "text/javascript")
+        }
+        "webchat/integrations/styles.css" => asset!("webchat/integrations/styles.css", "text/css"),
+        "googlenormal.svg" => asset!("googlenormal.svg", "image/svg+xml"),
+        "UI Crab.png" => asset!("UI Crab.png", "image/png"),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn status(

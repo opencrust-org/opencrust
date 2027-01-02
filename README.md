@@ -105,6 +105,14 @@ If the gateway has an API key, `opencrust chat` sends it over plain `http://` on
 
 Pre-compiled binaries for Linux (x86_64, aarch64), macOS (Intel, Apple Silicon), and Windows (x86_64) are available on [GitHub Releases](https://github.com/opencrust-org/opencrust/releases).
 
+### Upgrading a native installation
+
+Back up your configuration and data first. `opencrust update` needs write access to the executable directory. For a system-managed installation, use the same installation method and account that installed it. `opencrust rollback` restores the previous executable only when the updater saved a backup. It does not restore data.
+
+Restart with your original service manager or start command, including the original host, port and daemon settings. The native executable includes the webchat UI, so you can start it outside a source checkout.
+
+For WhatsApp Web, keep `~/.opencrust/whatsapp-web-auth` intact. Managed installs use Node.js, npm and Git to install the locked dependencies in a separate cache when the embedded sidecar changes. The first connection needs network access. The old `~/.opencrust/sidecar/whatsapp-web` directory is left untouched. If you maintain an installed sidecar next to the executable or in a source checkout, update those dependencies yourself. The standard Docker runtime does not include Node.js.
+
 ## Why OpenCrust?
 
 | | |
