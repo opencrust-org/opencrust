@@ -6,7 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - Pending release
+
 ### Security
+- Refreshed the WhatsApp Web lockfile and added a high-severity npm audit to CI (#407, #409). Managed installs now use `npm ci` in a separate cache when the embedded sidecar changes. The legacy directory and pairing data are preserved. Update dependencies manually for sidecars installed next to the executable or in a source checkout (#411).
+- Switched the Docker runtime to Ubuntu 24.04 and applied available OS updates during the build (#411).
 - **Breaking:** When a gateway API key is set, it now protects the whole gateway. Previously the webchat page handed a valid 24-hour token to anyone who loaded it, which let unauthenticated visitors open the WebSocket and run the agent, and several REST endpoints (`/api/sessions*`, `/api/providers`, `/api/status`, `/api/usage`, `/api/mcp`) had no auth at all. Now:
   - API clients must send `Authorization: Bearer <key>` (or `?token=<key>`). This includes `POST /api/sessions` and `/api/sessions/{id}/messages`.
   - The webchat asks for the key once and gets an `HttpOnly`, `SameSite=Strict` session cookie (`POST /api/auth/login`, `POST /api/auth/logout`). Any key a previous version saved in the browser's localStorage is deleted.
@@ -17,12 +21,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking (building from source):** the minimum supported Rust version is now 1.98, required by wasmtime 52.
 
 ### Fixed
+- Docker builds use the checked-out source and locked dependencies, and include webchat assets (#405).
+- Standalone binaries embed the webchat assets so the UI loads outside a source checkout (#411).
+- `opencrust update` and `opencrust rollback` now exit with a nonzero status on failure. Restart instructions refer to the original service manager or start command (#411).
+- Document keyword search matches literal underscores, percent signs and backslashes (#406).
+- Streaming preserves interleaved tool arguments and results in both conversation paths (#408).
 - Per-user rate limits and token budgets for the webchat WebSocket, the REST API and A2A are now keyed on the client (by IP), shared across all three. They were keyed on the session ID (REST, WebSocket) or task ID (A2A), so opening a new session, reconnecting or picking a new task ID reset the allowance. Usage is now attributed to that client instead of `anonymous`, and tokens spent on a failed turn now count too.
 - `GET /api/sessions/{id}/history` no longer rewrites the session's stored channel and user on every read, and no longer creates an in-memory session for an unknown ID.
 - `OPENCRUST_GATEWAY_API_KEY` was documented but never read. It is now honoured (resolution order: vault > `gateway.api_key` > env var), including by `opencrust chat` and `opencrust status`.
 - The webchat's session history and file upload failed with 401 when a gateway key was set, and with 403 when none was.
 
 ### Changed
+- **Breaking for Rust provider authors:** replace `StreamEvent::InputJsonDelta(json)` with `StreamEvent::InputJsonDelta { index, json }`. Use the same index as the corresponding tool start event (#408).
 - **Breaking:** A2A task endpoints (`POST /a2a/tasks`, `GET /a2a/tasks/{id}`, `POST /a2a/tasks/{id}/cancel`) now require the gateway API key when one is configured, as the WebSocket endpoint already did. A2A callers must send `Authorization: Bearer <key>`. Gateways without a key are unaffected, and the agent card (`/.well-known/agent.json`) stays public.
 - **Breaking:** Google integration endpoints (`/api/integrations/google/*`) now require authentication and return 403 if no gateway API key is configured. Set `OPENCRUST_GATEWAY_API_KEY` env var or `gateway.api_key` in config.yml to enable them.
 
