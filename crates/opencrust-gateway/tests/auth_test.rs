@@ -263,6 +263,36 @@ async fn webchat_page_hands_out_no_credentials() {
 }
 
 #[tokio::test]
+async fn standalone_webchat_serves_embedded_modules_styles_and_images() {
+    let base = start_http_gateway(Some("secret-token")).await;
+    let client = reqwest::Client::new();
+    for (path, mime) in [
+        ("webchat/main.js?v=auth-session-1", "text/javascript"),
+        ("webchat/styles.css", "text/css"),
+        ("webchat/integrations/main.js", "text/javascript"),
+        ("webchat/integrations/google.js", "text/javascript"),
+        ("webchat/integrations/styles.css", "text/css"),
+        ("googlenormal.svg", "image/svg+xml"),
+        ("UI%20Crab.png", "image/png"),
+    ] {
+        let resp = client
+            .get(format!("{base}/assets/{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "{path}");
+        assert_eq!(resp.headers()["content-type"], mime, "{path}");
+        assert!(!resp.bytes().await.unwrap().is_empty(), "{path}");
+    }
+    let missing = client
+        .get(format!("{base}/assets/unknown"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+}
+
+#[tokio::test]
 async fn protected_routes_reject_anonymous_requests_when_key_configured() {
     let base = start_http_gateway(Some("secret-token")).await;
     let client = reqwest::Client::new();
