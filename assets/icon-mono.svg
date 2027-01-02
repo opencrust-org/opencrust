@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><mask id="cutouts"><rect width="128" height="128" fill="white"/><circle cx="51" cy="66" r="4" fill="black"/><circle cx="77" cy="66" r="4" fill="black"/><path d="M54 80q10 9 20 0" fill="none" stroke="black" stroke-width="4" stroke-linecap="round"/></mask><g mask="url(#cutouts)"><g fill="#192A35">
+    <path d="M31 74 14 61 8 67 25 84 13 91 17 100 35 91z M97 74l17-13 6 6-17 17 12 7-4 9-18-9z"/>
+    <path d="M30 65C30 43 44 29 64 29s34 14 34 36v12c0 19-15 30-34 30S30 96 30 77z"/>
+    <path d="M29 61C19 60 13 53 15 43l10 5 5-10c6 5 8 13 5 21z M99 61c10-1 16-8 14-18l-10 5-5-10c-6 5-8 13-5 21z"/>
+    </g></g></svg>
